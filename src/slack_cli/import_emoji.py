@@ -4,29 +4,41 @@ import hashlib
 import io
 import re
 import warnings
-from .archive_input import read_json, safe_member
-from .migration_common import require
+from .archive_input import object_record, read_json, safe_member
+from .migration_common import MigrationError, require
 
 LIMIT = 512*1024
 
 def _image(data):
     from PIL import Image
-    require(0 < len(data) <= LIMIT,'emoji_size_limit')
+    require(0 < len(data) <= LIMIT, 'emoji_size_limit')
+    try:
+        _verify_image(data, Image)
+    except MigrationError:
+        raise
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning,
+            OSError, ValueError, SyntaxError, EOFError):
+        raise MigrationError('invalid_emoji_image') from None
+
+
+def _verify_image(data, image_library):
     with warnings.catch_warnings():
-        warnings.simplefilter('error',Image.DecompressionBombWarning)
-        with Image.open(io.BytesIO(data)) as picture:
-            require(picture.format in ('PNG','GIF','JPEG'),'emoji_image_format')
+        warnings.simplefilter('error', image_library.DecompressionBombWarning)
+        with image_library.open(io.BytesIO(data)) as picture:
+            require(picture.format in ('PNG', 'GIF', 'JPEG'), 'emoji_image_format')
             picture.verify()
-        with Image.open(io.BytesIO(data)) as picture:
-            frames = getattr(picture,'n_frames',1)
-            require(0 < frames <= 256,'emoji_frame_limit')
+        with image_library.open(io.BytesIO(data)) as picture:
+            frames = getattr(picture, 'n_frames', 1)
+            require(0 < frames <= 256, 'emoji_frame_limit')
             pixels = 0
             for frame in range(frames):
                 picture.seek(frame)
-                require(0 < picture.width <= 1024 and 0 < picture.height <= 1024,'emoji_dimension_limit')
-                pixels += picture.width*picture.height
-                require(pixels <= 16*1024*1024,'emoji_pixel_limit')
+                require(0 < picture.width <= 1024 and 0 < picture.height <= 1024,
+                        'emoji_dimension_limit')
+                pixels += picture.width * picture.height
+                require(pixels <= 16 * 1024 * 1024, 'emoji_pixel_limit')
                 picture.load()
+
 
 def _resolve(name,rows):
     seen = set()
@@ -36,11 +48,20 @@ def _resolve(name,rows):
     return name
 
 def emoji_assets(archive):
-    document = read_json(archive.zip,'emoji.json',{'emoji':[]})
+    document = object_record(read_json(archive.zip, 'emoji.json', {'emoji': []}),
+                             'invalid_emoji_metadata')
+    entries = document.get('emoji', [])
+    require(isinstance(entries, list), 'invalid_emoji_metadata')
     rows = {}
-    for row in document.get('emoji',[]):
-        name = row.get('name','')
-        require(re.fullmatch(r'[a-z0-9_+\-]{1,64}',name) is not None and name not in rows,'invalid_emoji_name')
+    for row in entries:
+        object_record(row, 'invalid_emoji_record')
+        name = row.get('name', '')
+        require(isinstance(name, str)
+                and re.fullmatch(r'[a-z0-9_+\-]{1,64}', name) is not None
+                and name not in rows, 'invalid_emoji_name')
+        alias = row.get('alias')
+        require(alias is None or isinstance(alias, str) and alias, 'invalid_emoji_alias')
+        require(type(row.get('available', False)) is bool, 'invalid_emoji_availability')
         rows[name] = row
     result, aliases = [], {}
     for name,row in sorted(rows.items()):
@@ -51,8 +72,13 @@ def emoji_assets(archive):
         source = rows[target]
         if not source.get('available'): continue
         path = source.get('path','')
-        require(path.startswith('slack-archive/emoji/') and safe_member(path),'unsafe_emoji_path')
-        require(archive.zip.getinfo(path).file_size <= LIMIT,'emoji_size_limit')
+        require(isinstance(path, str) and path.startswith('slack-archive/emoji/')
+                and safe_member(path), 'unsafe_emoji_path')
+        try:
+            info = archive.zip.getinfo(path)
+        except KeyError:
+            raise MigrationError('emoji_member_missing', name=name) from None
+        require(info.file_size <= LIMIT, 'emoji_size_limit')
         data = archive.zip.read(path)
         require(len(data) == source.get('bytes'),'emoji_size_mismatch')
         require(hashlib.sha256(data).hexdigest() == source.get('sha256'),'emoji_digest_mismatch')

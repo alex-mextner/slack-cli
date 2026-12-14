@@ -47,8 +47,8 @@ def snapshot_source(repo, target, public_config):
         sys.path.insert(0, str(repo / "src"))
         from slack_cli.auth_discovery import validate_public_settings
         data = json.loads(public_config.read_text())
-        validate_public_settings(data)
-        write_json(target / "src/slack_cli/assets/public-apps.json", data)
+        canonical = {"schema_version": 1, **validate_public_settings(data)}
+        write_json(target / "src/slack_cli/assets/public-apps.json", canonical)
     inputs = [(str(path.relative_to(target)), digest(path)) for path in sorted(target.rglob("*")) if path.is_file()]
     return hashlib.sha256(json.dumps(inputs, separators=(",", ":")).encode()).hexdigest()
 

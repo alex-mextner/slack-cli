@@ -32,6 +32,7 @@
           <button id="mattermost-connect" class="button secondary" type="button">Войти в Mattermost <span aria-hidden="true">↗</span></button>
         </article>
       </div>
+      <div id="login-error" class="notice error" role="status" hidden></div>
       <p class="hint">Вход откроется на странице выбранного сервиса. После разрешения доступа вы вернётесь сюда.</p>
       <details id="setup-panel" class="setup-panel">
         <summary>Одноразовая настройка приложений для команды</summary>
@@ -90,8 +91,10 @@
       <p id="progress-detail" class="hint"></p>
       <div id="job-error" class="notice error" role="alert" hidden></div>
       <div id="summary" class="metrics" hidden></div>
+      <div id="archive-warning" class="notice error" role="status" hidden></div>
       <p id="archive-location" class="archive-location" hidden></p>
       <div id="import-review" class="notice" hidden><strong>Архив подготовлен. Проверьте аккаунт и сервер.</strong><p id="review-target"></p><p id="review-accounts"></p><p>Импорт сохраняет авторов, время, ветки и доступные файлы. После запуска серверная задача должна завершиться.</p></div>
+      <div id="preview-warning" class="notice error" role="status" hidden></div>
       <div id="operator-panel" class="notice" hidden><strong id="operator-heading">Архив готов для оператора сервера</strong><p id="operator-description"></p><p>На сервере оператор запускает предварительную проверку, указав серверный путь к архиву:</p><pre id="operator-command"></pre><p>После проверки оператор добавляет <code>--execute</code>. Дополнительные права вашему аккаунту не требуются.</p></div>
       <div id="private-group-note" class="notice" hidden><p id="private-group-count"></p><ul id="private-group-list"></ul></div>
       <p id="source-update-note" class="notice" hidden></p>

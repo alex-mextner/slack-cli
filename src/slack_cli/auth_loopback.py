@@ -25,6 +25,7 @@ class LoginSessions:
         with self._lock:
             self.attempts[config["provider"]] = attempt
             self.error = None
+            self.result = None
             self.completed.clear()
         return attempt.url
 
@@ -37,25 +38,31 @@ class LoginSessions:
                             code="expired_attempt")
         try:
             credential = finish_attempt(attempt, values["state"], values.get("code"), values.get("error"))
-            with self._lock:
-                if self.attempts.get(provider) is not attempt:
-                    raise AuthError("A newer sign-in request replaced this response. Finish the latest one.",
-                                    code="expired_attempt")
-                try:
-                    self.store.save(provider, credential)
-                except OSError as exc:
-                    raise AuthError("Could not save the connected account in your private profile directory.") from exc
+            self._save_result(provider, attempt, credential)
         except AuthError as exc:
-            if exc.code != "invalid_state":
-                with self._lock:
-                    self.error = str(exc)
-                    self.completed.set()
+            self._record_error(provider, attempt, exc)
             raise
+        return credential
+
+    def _save_result(self, provider, attempt, credential):
         with self._lock:
+            if self.attempts.get(provider) is not attempt:
+                raise AuthError("A newer sign-in request replaced this response. Finish the latest one.",
+                                code="expired_attempt")
+            try:
+                self.store.save(provider, credential)
+            except OSError as exc:
+                raise AuthError("Could not save the connected account in your private profile directory.") from exc
             self.result = credential
             self.error = None
             self.completed.set()
-        return credential
+
+    def _record_error(self, provider, attempt, error):
+        with self._lock:
+            if error.code in ("invalid_state", "used_attempt") or self.attempts.get(provider) is not attempt:
+                return
+            self.error = str(error)
+            self.completed.set()
 
 
 def _callback_values(query):

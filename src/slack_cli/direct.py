@@ -1,7 +1,6 @@
 """Offline, explicitly mapped existing-user direct-message conversion."""
 
 from __future__ import annotations
-import json
 from pathlib import Path
 from .archive_input import Archive
 from .import_bundle import write_bundle
@@ -48,5 +47,4 @@ def convert(archive, identities, output, allow_missing_attachments=False):
             conversations=len(source.conversations),
             source_sha256=source.sha256,
         )
-    print(json.dumps(result))
     return result

@@ -6,10 +6,10 @@ import threading
 import time
 import webbrowser
 
-from .auth_config import provider_config
+from .auth_config import canonical_origin, provider_config
 from .auth_http import AuthError
 from .auth_loopback import LoginSessions, bind_server, callback_handler
-from .auth_oauth import refresh_record
+from .auth_oauth import refresh_record, verify_record
 from .auth_store import ProfileStore
 
 
@@ -80,18 +80,31 @@ def _saved_credential(store, config):
         if config["ready"] and credential.get("client_id") != config["client_id"]:
             return None
         if not _expired(credential):
-            return credential
-        if config["provider"] != "slack" or not credential.get("refresh_token"):
+            return _verified_saved_credential(store, config, credential)
+        return _renew_saved_credential(store, config, credential)
+
+
+def _verified_saved_credential(store, config, credential):
+    if credential.get("verification_pending"):
+        credential = verify_record(config, credential)
+        credential.pop("verification_pending", None)
+        store.save(config["provider"], credential)
+    return credential
+
+
+def _renew_saved_credential(store, config, credential):
+    if config["provider"] != "slack" or not credential.get("refresh_token"):
+        return None
+    refresh_config = dict(config, client_id=credential["client_id"], ready=True)
+    try:
+        renewed = refresh_record(refresh_config, credential,
+                                 persist=lambda value: store.save(config["provider"], value))
+    except AuthError as exc:
+        if exc.code == "reauth_required":
             return None
-        refresh_config = dict(config, client_id=credential["client_id"], ready=True)
-        try:
-            renewed = refresh_record(refresh_config, credential)
-        except AuthError as exc:
-            if exc.code == "reauth_required":
-                return None
-            raise
-        store.save(config["provider"], renewed)
-        return renewed
+        raise
+    store.save(config["provider"], renewed)
+    return renewed
 
 
 def _expired(credential):
@@ -104,4 +117,24 @@ def token_for(provider, **kwargs):
 
 
 def logout(provider, *, origin=None, workspace=None, store=None):
-    (store or ProfileStore()).clear(provider, origin=origin, workspace=workspace)
+    store = store or ProfileStore()
+    name = "Slack" if provider == "slack" else "Mattermost"
+    if provider not in ("slack", "mattermost"):
+        raise AuthError("Choose Slack or Mattermost.")
+    with store.locked():
+        if provider == "mattermost":
+            if origin is None:
+                active = store.read(provider, workspace=workspace)
+                if not active:
+                    raise AuthError("No saved Mattermost account is connected.", code="not_connected")
+                origin = active["origin"]
+            origin = canonical_origin(origin)
+        else:
+            origin = "https://slack.com"
+        removed = store.clear(provider, origin=origin, workspace=workspace)
+    if not removed:
+        raise AuthError("No saved " + name + " account matches this logout request.", code="not_connected")
+    result = {"disconnected": provider, "origin": origin, "removed_profiles": removed}
+    if workspace is not None:
+        result["workspace_id"] = workspace
+    return result

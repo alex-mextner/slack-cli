@@ -17,6 +17,11 @@ class MigrationError(ValueError):
             "managed_chatapp_required": "Run this command on the managed ChatApp server, where its local socket and configuration are available.",
             "mattermost_system_admin_required": "Sign in as a Mattermost system administrator, or give the archive to the managed server operator.",
             "native_upload_limit": "This archive exceeds the public upload limit. Use the managed server-import command for the private maintenance import.",
+            "operator_credential_pipe_required": "Use server-import --ssh-host from the computer where you signed in. It forwards your selected profile privately; no token copying is needed.",
+            "operator_origin_mismatch": "The connected Mattermost profile does not match this server's declared public address.",
+            "operator_remote_failed": "The server command did not finish successfully. Review the private progress log and server receipt before retrying; the borrowed login remains connected.",
+            "operator_remote_timeout": "The SSH command reached its wait limit. The server may still be restoring ChatApp; inspect its receipt before retrying.",
+            "operator_ssh_required": "Install the platform's OpenSSH client to use this optional operator route.",
             "mmctl_version_not_pinned": "Update slack-cli for this Mattermost server version; an unverified native client will not be downloaded.",
         }
         super().__init__(code + (": " + friendly[code] if code in friendly else ""))

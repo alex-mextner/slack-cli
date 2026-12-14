@@ -17,7 +17,7 @@ import time
 from .importer import import_archive
 from .migration_common import require, private_directory, save_json
 from .mm_api import Mattermost
-from .operator_auth import declared_owner, owner_session
+from .operator_auth import declared_owner, declared_origin, owner_session, borrowed_session
 
 SERVICE = "chatapp.service"
 TIMER = "chatapp-backup.timer"
@@ -230,11 +230,13 @@ def _wait_ready(client, process):
     raise RuntimeError("maintenance_server_readiness_deadline")
 
 
-def _operator_session():
+def _operator_session(credential=None):
     environment = _systemctl(
         "show", SERVICE, "--property=Environment", "--value"
     ).stdout
     port, email, password_file = declared_owner(environment)
+    if credential is not None:
+        return borrowed_session(port, email, declared_origin(environment), credential)
     return owner_session(port, email, password_file)
 
 
@@ -314,6 +316,7 @@ def server_import(
     identity_map=None,
     state_dir=None,
     allow_missing_attachments=False,
+    operator_credential=None,
 ):
     require(
         os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() == 0,
@@ -321,7 +324,8 @@ def server_import(
     )
     require(SOCKET.is_socket() and CONFIG.is_file(), "managed_chatapp_required")
     upstream = _runtime()
-    with _operator_session() as client:
+    session = _operator_session(operator_credential) if operator_credential is not None else _operator_session()
+    with session as client:
         preview = _preflight(
             archive,
             team,

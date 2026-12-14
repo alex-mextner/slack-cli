@@ -107,7 +107,7 @@ def discover(*, root=None, force=False, fetch=request_json):
     try:
         data = fetch(PUBLIC_URL, timeout=5, max_bytes=MAX_PUBLIC_BODY)
         settings = validate_public_settings(data)
-        _write_cache(root, data)
+        _write_cache(root, {"schema_version": 1, **settings})
     except (AuthError, OSError, ValueError):
         return {"status": "unavailable", "providers": sorted(load_public_defaults(root)),
                 "message": "Shared sign-in settings are not available yet. Existing local settings remain usable."}

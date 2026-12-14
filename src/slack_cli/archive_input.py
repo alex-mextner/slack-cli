@@ -7,7 +7,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import zipfile
-from .migration_common import require, digest_file, timestamp
+from .migration_common import MigrationError, require, digest_file, timestamp
 
 PREFIX = "slack-archive/"
 JSON_LIMIT = 16 * 1024 * 1024
@@ -25,13 +25,28 @@ def safe_member(name):
     )
 
 
+def object_record(value, code):
+    require(isinstance(value, dict), code)
+    return value
+
+
+def parse_json(data):
+    try:
+        return json.loads(data)
+    except (ValueError, RecursionError):
+        raise MigrationError("invalid_archive_json") from None
+
+
 def read_json(z, name, default=None):
     full = PREFIX + name
-    if full not in z.namelist() and default is not None:
-        return default
-    info = z.getinfo(full)
+    try:
+        info = z.getinfo(full)
+    except KeyError:
+        if default is not None:
+            return default
+        raise MigrationError("archive_member_missing", member=full) from None
     require(info.file_size <= JSON_LIMIT, "archive_metadata_too_large")
-    return json.loads(z.read(info))
+    return parse_json(z.read(info))
 
 
 class Archive:
@@ -54,16 +69,29 @@ class Archive:
                 (info.external_attr >> 16) & 0o170000 != 0o120000, "archive_symlink"
             )
             require(not info.flag_bits & 1, "encrypted_archive_unsupported")
-        self.manifest = read_json(self.zip, "manifest.json")
+        self.manifest = object_record(
+            read_json(self.zip, "manifest.json"), "invalid_archive_manifest"
+        )
         require(
             self.manifest.get("format") == "slack-connector-text-archive",
             "unsupported_archive_format",
         )
         require(
-            self.manifest.get("format_version") in (1, 2), "unsupported_archive_version"
+            type(self.manifest.get("format_version")) is int
+            and self.manifest["format_version"] in (1, 2),
+            "unsupported_archive_version"
         )
-        self.workspace = self.manifest["workspace"]["id"]
-        self.owner = self.manifest["self"]["id"]
+        self.workspace = object_record(
+            self.manifest.get("workspace"), "invalid_archive_workspace"
+        ).get("id")
+        self.owner = object_record(
+            self.manifest.get("self"), "invalid_archive_owner"
+        ).get("id")
+        require(
+            type(self.manifest.get("message_count")) is int
+            and self.manifest["message_count"] >= 0,
+            "invalid_archive_message_count",
+        )
         require(
             isinstance(self.workspace, str)
             and re.fullmatch(r"T[A-Z0-9]{2,31}", self.workspace),
@@ -98,45 +126,45 @@ class Archive:
         return result
 
     def _files(self, document):
+        object_record(document, "invalid_attachment_metadata")
+        rows = document.get("files", [])
+        require(isinstance(rows, list), "invalid_attachment_metadata")
         result = {}
-        for row in document.get("files", []):
+        for row in rows:
+            object_record(row, "invalid_attachment_record")
             fid = row.get("file_id")
-            require(
-                isinstance(fid, str) and fid not in result, "duplicate_attachment_id"
-            )
+            require(isinstance(fid, str) and fid, "invalid_attachment_id")
+            require(fid not in result, "duplicate_attachment_id")
+            require(type(row.get("available", False)) is bool, "invalid_attachment_availability")
             if row.get("available"):
-                path = row.get("path", "")
-                require(
-                    path.startswith(PREFIX + "files/") and safe_member(path),
-                    "unsafe_attachment_path",
-                )
-                require(
-                    path in self.zip.namelist(),
-                    "attachment_member_missing",
-                    file_id=fid,
-                )
-                require(
-                    type(row.get("bytes")) is int and row["bytes"] >= 0,
-                    "invalid_attachment_size",
-                )
-                require(
-                    self.zip.getinfo(path).file_size == row["bytes"],
-                    "attachment_size_mismatch",
-                    file_id=fid,
-                )
-                require(
-                    re.fullmatch("[a-f0-9]{64}", row.get("sha256", "")) is not None,
-                    "invalid_attachment_digest",
-                )
+                self._available_attachment(row)
             result[fid] = row
         return result
+
+    def _available_attachment(self, row):
+        fid, path = row["file_id"], row.get("path")
+        require(
+            isinstance(path, str) and path.startswith(PREFIX + "files/") and safe_member(path),
+            "unsafe_attachment_path",
+        )
+        try:
+            info = self.zip.getinfo(path)
+        except KeyError:
+            raise MigrationError("attachment_member_missing", file_id=fid) from None
+        require(type(row.get("bytes")) is int and row["bytes"] >= 0, "invalid_attachment_size")
+        require(info.file_size == row["bytes"], "attachment_size_mismatch", file_id=fid)
+        require(
+            isinstance(row.get("sha256"), str)
+            and re.fullmatch("[a-f0-9]{64}", row["sha256"]) is not None,
+            "invalid_attachment_digest",
+        )
 
     def _messages(self):
         with self.zip.open(PREFIX + "messages.jsonl") as stream:
             for line in iter(lambda: stream.readline(JSON_LIMIT + 1), b""):
                 require(len(line) <= JSON_LIMIT, "message_line_too_large")
                 require(line.strip(), "empty_message_record")
-                row = json.loads(line)
+                row = parse_json(line)
                 self._add_message(row)
         require(
             len(self.messages) == self.manifest.get("message_count"),
@@ -144,17 +172,37 @@ class Archive:
         )
 
     def _add_message(self, row):
+        object_record(row, "invalid_message_record")
         cid, ts = row.get("channel_id"), row.get("ts")
-        require(cid in self.conversations, "unknown_source_conversation")
+        require(isinstance(cid, str) and cid in self.conversations, "unknown_source_conversation")
         timestamp(ts)
         key = (cid, ts)
         require(key not in self.messages, "duplicate_source_key", channel_id=cid, ts=ts)
         require(isinstance(row.get("text"), str), "invalid_message_text")
         require(isinstance(row.get("user_id"), str), "invalid_message_author")
-        require(isinstance(row.get("files", []), list), "invalid_message_files")
+        self._message_references(row)
         row["_record_sha256"] = hashlib.sha256(line_bytes(row)).hexdigest()
         self.messages[key] = row
         self.by_channel[cid].append(row)
+
+    @staticmethod
+    def _message_references(row):
+        files = row.get("files", [])
+        require(isinstance(files, list), "invalid_message_files")
+        for item in files:
+            object_record(item, "invalid_message_file")
+            require(isinstance(item.get("id"), str) and item["id"], "invalid_message_file")
+        parent = row.get("thread_ts")
+        require(parent is None or isinstance(parent, str), "invalid_thread_timestamp")
+        reactions = row.get("reactions", [])
+        require(isinstance(reactions, list), "invalid_message_reactions")
+        for item in reactions:
+            object_record(item, "invalid_message_reaction")
+            actors = item.get("users", [])
+            require(isinstance(actors, list) and all(isinstance(actor, str) for actor in actors),
+                    "invalid_reaction_actors")
+            require(type(item.get("count", 0)) is int and item.get("count", 0) >= 0,
+                    "invalid_reaction_count")
 
     def _threads(self):
         for (cid, ts), row in self.messages.items():

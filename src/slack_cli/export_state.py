@@ -144,9 +144,12 @@ class State:
     def queue_job(self, key):
         self.connection.execute("INSERT OR IGNORE INTO jobs VALUES(?,?)", (key, "{}"))
 
-    def pending_threads(self):
+    def pending_threads(self, *, recheck_cached=False):
+        condition = "COALESCE(json_extract(data,'$.done'),0)=0"
+        if recheck_cached:
+            condition += " OR json_extract(data,'$.completed_via')='history_cache'"
         cursor = self.connection.execute(
-            "SELECT key FROM jobs WHERE key LIKE 'thread:%' AND COALESCE(json_extract(data,'$.done'),0)=0 ORDER BY key")
+            "SELECT key FROM jobs WHERE key LIKE 'thread:%' AND (" + condition + ") ORDER BY key")
         yield from (row[0] for row in cursor)
 
     def conversation(self, row):

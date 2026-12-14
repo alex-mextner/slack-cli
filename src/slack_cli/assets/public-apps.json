@@ -1,3 +1,11 @@
 {
-  "schema_version": 1
+  "schema_version": 1,
+  "slack": {
+    "client_id": "9693560115623.12904190979953",
+    "workspace_id": "T09LDGG3DJB"
+  },
+  "mattermost": {
+    "client_id": "swm1k8x6mjfp8mbnx6kw5faiqr",
+    "origin": "https://chat.glide.vc"
+  }
 }

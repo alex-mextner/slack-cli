@@ -44,6 +44,11 @@ function showFlash(message, error=false) {
   $("flash").textContent=message;
   $("flash").className="notice"+(error?" error":"");
 }
+function renderNotice(id, message) {
+  const node=$(id);
+  node.hidden=!message;
+  if (node.textContent!==message) node.textContent=message;
+}
 function fields(strict=false) {
   const raw = $("identity-map").value.trim();
   const result = {
@@ -126,11 +131,12 @@ function metric(value,label) {
 }
 function renderSummary(summary) {
   $("summary").hidden=!summary;
+  const unavailable=summary?.unavailable||0;
+  renderNotice("archive-warning", unavailable ? "В исходном Slack недоступно файлов: "+unavailable+
+    ". Эти исключения сохраняются в отчёте; недоступные файлы не считаются перенесёнными." : "");
   if (!summary) return;
   $("summary").replaceChildren(metric(summary.messages,"сообщений"),metric(summary.conversations,"переписок"),
     metric(summary.downloaded,"файлов в архиве"),metric(summary.replies,"ответов в ветках"));
-  if (summary.unavailable) showFlash("В исходном Slack недоступно файлов: "+summary.unavailable+
-    ". Эти исключения сохраняются в отчёте; недоступные файлы не считаются перенесёнными.",true);
 }
 function identityRow([id,user]) {
   const row=document.createElement("tr");
@@ -195,8 +201,8 @@ function renderPreview(job) {
   $("review-accounts").textContent="Новых архивных профилей (с отключённым входом): "+(result.new_disabled_accounts||[]).length+
     ". Уже импортировано сообщений: "+(result.existing_messages||0)+".";
   renderIdentityReview(result,preview);
-  if(conflicts&&preview) showFlash("Найдены изменения в уже импортированных сообщениях: "+conflicts+
-    ". Требуется проверка оператора перед продолжением.",true);
+  renderNotice("preview-warning", conflicts&&preview ? "Найдены изменения в уже импортированных сообщениях: "+conflicts+
+    ". Требуется проверка оператора перед продолжением." : "");
   acceptArchive(job);
 }
 function renderProgressBar(event, active) {
@@ -242,17 +248,43 @@ function renderJobDetails(job) {
   $("receipt").textContent=receipt?JSON.stringify(receipt,null,2):"";
   $("events").replaceChildren(...(job.events||[]).slice(-15).map(eventRow));
 }
+function completedProgress(job) {
+  const exported=job.stage==="exported" || job.kind==="export";
+  const label=exported?"Архив готов":"Импорт завершён";
+  if (job.status==="completed_with_exceptions") {
+    return [label+" с исключениями","Проверьте исключения и список недоступных данных в отчёте ниже."];
+  }
+  return [label,exported?"Выгрузка завершена. Архив можно передать оператору или импортировать в Mattermost.":
+    "Перенос завершён. Итоговый отчёт находится ниже."];
+}
+function jobProgressText(job,event) {
+  if (job.status==="running") {
+    const retry=event.retry_in_seconds||event.wait_seconds;
+    const detail=event.message||"Можно оставить это окно открытым. Прогресс сохраняется автоматически.";
+    return [stages[event.stage||job.stage]||"Обрабатываем историю",
+      retry?"Slack попросил подождать "+retry+" сек. Выгрузка продолжится сама.":detail];
+  }
+  if (["completed","completed_with_exceptions"].includes(job.status)) return completedProgress(job);
+  const terminal={
+    preview:["Перенос готов к проверке","Проверьте сводку и доступные действия ниже."],
+    error:["Операция остановлена","Проверьте ошибку ниже и выберите дальнейшее действие."],
+    cancelled:["Операция приостановлена","Сохранённое состояние и доступные действия находятся ниже."],
+    interrupted:["Операция прервана","Проверьте сохранённое состояние и выберите дальнейшее действие."],
+    transferred:["Архив передан оператору","Передача завершена. Путь на сервере и команды для импорта указаны ниже."],
+  };
+  return terminal[job.status]||[statuses[job.status]||"Статус операции","Проверьте состояние операции ниже."];
+}
 function renderJob() {
   const job=latest.job;
   $("progress-card").hidden=job.status==="idle";
   $("job-badge").textContent=statuses[job.status]||job.status;
   $("job-badge").className="job-badge"+(["completed","transferred"].includes(job.status)?" done":"");
   const event=job.progress || {};
-  $("progress-label").textContent=stages[event.stage||job.stage] || "Обрабатываем историю";
-  renderProgressBar(event,job.status==="running");
-  const retry=event.retry_in_seconds||event.wait_seconds;
-  const detail=event.message || "Можно оставить это окно открытым. Прогресс сохраняется автоматически.";
-  $("progress-detail").textContent=retry?"Slack попросил подождать "+retry+" сек. Выгрузка продолжится сама.":detail;
+  const active=job.status==="running";
+  const [label,detail]=jobProgressText(job,event);
+  $("progress-label").textContent=label;
+  $("progress-detail").textContent=detail;
+  renderProgressBar(active?event:{},active);
   renderJobActions(job);renderPreview(job);renderJobDetails(job);
 }
 async function refresh() {
@@ -266,7 +298,7 @@ async function refresh() {
       initialized=true;
     }
     renderAccounts();renderJob();
-    if (latest.login_error) showFlash(latest.login_error,true);
+    renderNotice("login-error", latest.login_error||"");
   } catch (error) {
     $("connection-error").hidden=false;
     $("connection-error").textContent=error.message+" Если программа закрыта, запустите slack-cli снова.";

@@ -81,6 +81,10 @@ def summary(state, binding, cutoff):
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "message_count": state.count("messages"),
         "thread_replies": state.count("messages", " WHERE is_reply=1"),
+        "history_thread_cache_count": connection.execute(
+            "SELECT COUNT(*) FROM jobs WHERE key LIKE 'thread:%' "
+            "AND json_extract(data,'$.completed_via')='history_cache' "
+            "AND json_extract(data,'$.done')=1").fetchone()[0],
         "conversation_count": state.count("conversations"),
         "user_count": state.count("actors"),
         "file_references": references,

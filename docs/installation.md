@@ -99,3 +99,22 @@ Primary references: [uv installation](https://docs.astral.sh/uv/getting-started/
 The Linux installer was executed from a fresh private directory, then run again. The pinned Python runtime, Pillow, packaged UI assets, command entry point, and upgrade of the earlier owned uv-tool launcher were checked. A real tiny synthetic SSH transfer through the existing operator account verified size, SHA256, private modes, repeated-transfer identity, and refusal to overwrite a conflicting file; that synthetic fixture was removed. No synthetic posts were imported into the live Mattermost server.
 
 The macOS bootstrap pins, shell branch, and generated launcher were reviewed. No macOS machine was available for a native installation run, so that run is not claimed.
+
+
+## Run the managed server import with your connected account
+
+An operator who is already connected to Mattermost can run the managed import over their existing SSH access. First transfer the completed archive with the setup window or `slack-cli handoff`. The handoff receipt identifies the absolute archive path on the server. Then preview that path from the computer where the operator signed in:
+
+```sh
+slack-cli server-import /absolute/server/path/archive.zip \
+  --ssh-host your-existing-server-alias \
+  --server https://chat.glide.vc
+```
+
+Use `--ssh-user root` and `--ssh-port 22222` when those are the authorized operator coordinates; otherwise the normal SSH configuration supplies them. The managed command needs the existing server operator account and an active Mattermost administrator whose identity matches the declared owner. It does not grant administrator access to an ordinary user.
+
+After checking the preview, repeat the same command with `--execute`. Add `--identities /absolute/server/path/identity-map.json` when reusing an existing migration map. Archive, identity-map and state paths in this mode refer to the server. The explicit SSH host uses existing credentials and known-host verification. No token is placed in process arguments, files or the archive: the utility passes a minimal, bounded credential packet over the encrypted SSH stdin pipe. The server checks the declared public origin, immutable user ID, owner email and administrator role before preflight or maintenance. The borrowed browser login remains connected after success or failure.
+
+The server command finds `slack-cli` on the SSH account's PATH or in its standard user-local installation. A different installation can be selected with `--remote-executable /absolute/path/to/slack-cli`; this avoids reliance on sudo's restricted PATH. Install the received portable bundle for that operator account using its normal installer before the first server import. The installer provides its private Python environment, and the importer uses the verified matching mmctl already supplied by the managed ChatApp runtime. No separate mmctl login is needed.
+
+`--oauth-stdin` is the internal receiver option used by this SSH route. Do not paste tokens or build envelopes manually. Without this option, a command run directly on the managed server keeps the declared owner-password session route; that temporary session is logged out when the operation ends.

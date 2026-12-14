@@ -53,7 +53,7 @@ def _account_parsers(commands):
         p = commands.add_parser(command, help=command + " a Slack or Mattermost account")
         p.add_argument("provider", choices=("slack", "mattermost"))
         p.add_argument("--workspace", default=DEFAULT_WORKSPACE)
-        p.add_argument("--server", default=DEFAULT_MM_ORIGIN)
+        p.add_argument("--server", default=None if command == "logout" else DEFAULT_MM_ORIGIN)
         p.add_argument("--no-browser", action="store_true")
     commands.add_parser("status", help="show connected account identities without credentials")
     p = commands.add_parser("configure", help="one-time public application registration settings")
@@ -89,6 +89,12 @@ def _import_parsers(commands):
     p.add_argument("--state-dir", type=Path)
     p.add_argument("--execute", action="store_true", help="explicitly execute the managed maintenance import")
     p.add_argument("--allow-missing-attachments", action="store_true")
+    p.add_argument("--oauth-stdin", action="store_true", help="operator pipe input; never paste tokens")
+    p.add_argument("--ssh-host", help="run on this explicitly selected existing SSH host")
+    p.add_argument("--ssh-user", default="", help="existing operator SSH account")
+    p.add_argument("--ssh-port", type=int, help="override the existing SSH configuration port")
+    p.add_argument("--remote-executable", default="slack-cli", help="installed server slack-cli path")
+    p.add_argument("--server", default=DEFAULT_MM_ORIGIN, help="origin of the connected administrator profile")
 
 
 def _handoff_parser(commands):

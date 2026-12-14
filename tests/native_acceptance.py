@@ -16,9 +16,12 @@ from slack_cli.archive_input import Archive
 from slack_cli.importer import import_archive
 from slack_cli.mm_api import Mattermost
 from slack_cli.mmctl import ensure_mmctl
+from slack_cli.migration_common import MigrationError
+from native_oauth import public_oauth_profile, preserved_borrowed_session
 from slack_cli.run_log import RunLog
 
 ORIGIN = os.environ.get("NATIVE_MM_ORIGIN", "http://127.0.0.1:8065")
+DECLARED_ORIGIN = os.environ.get("NATIVE_MM_DECLARED_ORIGIN", "https://migration.invalid")
 WORKSPACE = "TNATIVE01"
 BODY = b"original attachment bytes\x00\xff\n"
 
@@ -244,9 +247,8 @@ def inventory(client):
     return posts
 
 
-def acceptance(root, log):
-    ready()
-    client, token, owner, member = accounts()
+def acceptance_with_client(root, log, client, owner, member):
+    token = client.token
     binary = ensure_mmctl("12.1.1", cache=root / "native-client", progress=log.progress)
     source = root / "source.zip"
     archive(source)
@@ -346,6 +348,40 @@ def acceptance(root, log):
         "first": first["verification"],
         "replay": again["verification"],
     }
+
+
+def rejected_import(root, log, owner, credential):
+    try:
+        with preserved_borrowed_session(ORIGIN, owner, credential) as client:
+            import_archive(root / "source.zip", client.origin, client.token,
+                           team="slack-test", state_dir=root / "state",
+                           expected_plan_digest="0" * 64, progress=log.progress)
+    except MigrationError as error:
+        assert error.code == "import_plan_changed"
+        return
+    raise AssertionError("native failure fixture unexpectedly accepted a changed plan")
+
+
+def acceptance(root, log):
+    ready()
+    admin, _, owner, member = accounts()
+    try:
+        with public_oauth_profile(admin, owner, DECLARED_ORIGIN) as (credential, proof):
+            with preserved_borrowed_session(ORIGIN, owner, credential) as client:
+                result = acceptance_with_client(root, log, client, owner, member)
+                before_failure = {key: post["id"] for key, post in inventory(client).items()}
+            proof["valid_after_success"] = True
+            rejected_import(root, log, owner, credential)
+            proof["valid_after_injected_failure"] = True
+            with preserved_borrowed_session(ORIGIN, owner, credential) as client:
+                assert before_failure == {
+                    key: post["id"] for key, post in inventory(client).items()
+                }
+            proof["failure_preserved_existing_posts"] = True
+            result["oauth"] = proof
+        return result
+    finally:
+        admin.request("POST", "/users/logout", {})
 
 
 def main():

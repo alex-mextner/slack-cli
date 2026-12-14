@@ -112,7 +112,9 @@ class ProfileStore:
                 del data["profiles"][key]
             if data.get("active", {}).get(provider) in remove:
                 data["active"].pop(provider, None)
-            self._write(data)
+            if remove:
+                self._write(data)
+            return len(remove)
 
     def public_status(self):
         with self.locked():

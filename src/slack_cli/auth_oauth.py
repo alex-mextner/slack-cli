@@ -43,12 +43,14 @@ class OAuthAttempt:
 
     def claim(self, state, code, error=None):
         with self._lock:
-            if not isinstance(state, str) or not hmac.compare_digest(state, self.state):
+            if not isinstance(state, str) or not state.isascii() or not hmac.compare_digest(state, self.state):
                 raise AuthError("This sign-in response does not match the request. Start again.",
                                 code="invalid_state")
-            if self._claimed or time.monotonic() >= self.deadline:
-                raise AuthError("This sign-in link has expired or was already used. Connect again.",
-                                code="expired_attempt")
+            if self._claimed:
+                raise AuthError("This sign-in response was already received. Return to the migration window.",
+                                code="used_attempt")
+            if time.monotonic() >= self.deadline:
+                raise AuthError("This sign-in link has expired. Connect again.", code="expired_attempt")
             self._claimed = True
             if error:
                 raise AuthError("Sign-in was cancelled. You can connect again whenever you are ready.",
@@ -137,7 +139,7 @@ def finish_attempt(attempt, state, code, error=None, *, transport=request_json):
     return verify_record(attempt.config, credential, transport=transport)
 
 
-def refresh_record(config, credential, *, transport=request_json):
+def refresh_record(config, credential, *, transport=request_json, persist=None):
     refresh_token = credential.get("refresh_token")
     if config["provider"] != "slack" or not refresh_token:
         raise AuthError("Please connect your account again to continue.", code="reauth_required")
@@ -145,4 +147,11 @@ def refresh_record(config, credential, *, transport=request_json):
             "refresh_token": refresh_token}
     response = transport(config["token_url"], form=form)
     renewed = token_record(config, response, previous=credential)
-    return verify_record(config, renewed, transport=transport)
+    # Slack consumes the old refresh grant before identity verification can run.
+    # Keep the new grant durable but unavailable to callers until it is verified.
+    renewed.update(user_id=credential["user_id"], verification_pending=True)
+    if persist is not None:
+        persist(renewed)
+    verified = verify_record(config, renewed, transport=transport)
+    verified.pop("verification_pending", None)
+    return verified

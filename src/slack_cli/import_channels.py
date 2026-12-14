@@ -37,10 +37,12 @@ def participants(channel, owner, users, allow_large=False):
 
 def channel_plans(archive, users, team, mapping=None):
     mapping = mapping or {}
-    result, pairs, slugs = {}, set(), set()
+    result, pairs, slugs = {}, set(), {}
     for cid, channel in sorted(archive.conversations.items()):
+        _require_membership(channel)
         direct = _direct_plan(channel, archive.owner, users, team, pairs)
         if direct:
+            _reserve_channel(slugs, direct)
             result[cid] = direct
             continue
         require(
@@ -54,8 +56,7 @@ def channel_plans(archive, users, team, mapping=None):
         name = re.sub("[^a-z0-9_-]", "-", raw_name.lower()).strip("-_")[:64]
         if len(name) < 2:
             name = "slack-" + cid.lower()
-        require(name not in slugs, "channel_name_collision")
-        slugs.add(name)
+        _reserve_name(slugs, name, cid)
         members = channel.get("members", [])
         require(
             bool(members) or channel["type"] == "Public Channel",
@@ -85,6 +86,30 @@ def channel_plans(archive, users, team, mapping=None):
                 + plan["source_id"]
             )
     return result
+
+
+def _require_membership(channel):
+    if channel["type"] in ("Private Channel", "Group Direct Message"):
+        require(
+            channel.get("membership_status") != "unavailable",
+            "source_membership_unavailable",
+            channel_id=channel["id"],
+        )
+
+
+def _reserve_name(slugs, name, cid):
+    require(
+        name not in slugs,
+        "channel_name_collision",
+        destination_name=name,
+        channel_ids=sorted([slugs.get(name, cid), cid]),
+    )
+    slugs[name] = cid
+
+
+def _reserve_channel(slugs, plan):
+    if plan["kind"] == "channel":
+        _reserve_name(slugs, plan["name"], plan["source_id"])
 
 
 def _direct_plan(channel, owner, users, team, pairs):

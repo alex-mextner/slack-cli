@@ -28,6 +28,14 @@ Progress events include a `stage` and stage-specific counters. Stages are `inven
 
 The return dictionary includes `archive`, the final ZIP `sha256`, `state_dir`, `messages`, `replies`, `conversations`, file counts, `snapshot_cutoff_ts`, `exception_count`, `export_state`, and the complete manifest.
 
+## Reusing replies already present in history
+
+Some history pages already contain complete threads. Before requesting that thread again, the exporter requires a successful, unrestricted history checkpoint, a consistent root, an exact integer reply count matching unique valid child keys, and a maximum child timestamp exactly equal to the root's latest reply. Every child must belong to the same channel and thread and fall within the persisted snapshot cutoff. Partial pagination, missing or excess replies, unresolved source exceptions, malformed metadata, and uncertain cutoff data take the normal replies API path.
+
+A reused thread receives a `completed_via: "history_cache"` checkpoint with its cutoff, count, latest reply and a hash of the exact child keys. Resume rechecks these checkpoints; changed coverage resets that job and reads it through the API. Existing checkpoints completed through the replies API retain their existing resume behavior. The manifest records `history_thread_cache_count`; a progress event for a reused thread has `stage: "threads"` and `cached: true`.
+
+This avoids redundant reads of content already observed during the history walk. It does not claim an atomic snapshot of subsequent edits, deletions, reactions or memberships. As with the rest of the export, message creation is bounded by the cutoff and other metadata reflects live observations. Attachment verification and the separate reaction/profile collection stages still run.
+
 ## Members
 
 | ZIP member | Meaning |

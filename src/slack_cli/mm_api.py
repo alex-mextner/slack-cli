@@ -4,6 +4,7 @@ from __future__ import annotations
 import http.client
 import hashlib
 import json
+import re
 import socket
 import time
 from pathlib import Path
@@ -11,6 +12,48 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from .migration_common import MigrationError, require, save_json, digest_file
+
+
+def _unique_error_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("ambiguous Mattermost error object")
+        result[key] = value
+    return result
+
+
+def _empty_user_channels(method, path, content):
+    # v12.1.1 getChannelsForUser writes '[' before querying. Its first empty
+    # page produces a single AppError object without a closing ']'. Never
+    # recover partial channel data, other errors, or other API routes.
+    if (method != "GET" or not re.fullmatch(r"/users/[a-z0-9]{26}/channels", path)
+            or not content.startswith(b"[")):
+        return False
+    try:
+        error = json.loads(content[1:], object_pairs_hook=_unique_error_object)
+    except (ValueError, UnicodeError):
+        return False
+    fields = {"id", "message", "detailed_error", "request_id", "status_code"}
+    if not isinstance(error, dict) or set(error) - fields:
+        return False
+    if (error.get("id") != "app.channel.get_channels.not_found.app_error"
+            or type(error.get("status_code")) is not int or error["status_code"] != 404):
+        return False
+    return (isinstance(error.get("message"), str)
+            and isinstance(error.get("detailed_error"), str)
+            and isinstance(error.get("request_id", ""), str))
+
+
+def _decode_response(method, path, content):
+    if not content:
+        return None
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError:
+        if _empty_user_channels(method, path, content):
+            return []
+        raise
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -80,7 +123,7 @@ class Mattermost:
                 require(
                     len(content) <= 64 * 1024 * 1024, "mattermost_response_too_large"
                 )
-                return json.loads(content) if content else None
+                return _decode_response(method, path, content)
         except HTTPError as error:
             raise MigrationError(
                 "mattermost_api_error", status=error.code, path=path.split("?")[0]

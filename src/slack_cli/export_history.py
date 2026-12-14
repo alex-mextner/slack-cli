@@ -6,6 +6,7 @@ import re
 
 from .export_api import SlackAPIError, page_cursor
 from .export_records import encode, normalize, profile, timestamp_key, unavailable_profile
+from .export_thread_cache import reuse_complete_thread
 
 INACCESSIBLE = {"not_in_channel", "channel_not_found", "access_denied", "no_permission",
                 "not_allowed", "restricted_action", "user_not_visible"}
@@ -155,22 +156,37 @@ def collect_histories(api, state, owner, origin, cutoff, progress):
             fetch_pages(api, state, job, "conversations.history", "messages",
                         {"channel": cid, "latest": cutoff, "inclusive": "true", "limit": 200},
                         receive, progress, "history")
-            conversation["export_status"] = "complete"
         except SlackAPIError as error:
             if error.code not in INACCESSIBLE:
                 raise
-            conversation["export_status"] = "unavailable"
-            conversation["unavailable_reason"] = error.code
             with state.transaction():
                 state.issue("conversation_unavailable", cid, reason=error.code)
                 state.save_job(job, {"done": True, "unavailable": error.code})
-        with state.transaction():
-            state.conversation(conversation)
+        reconcile_history_status(state, conversation, job)
+
+
+def reconcile_history_status(state, conversation, job):
+    reason = state.job(job).get("unavailable")
+    cid = conversation["id"]
+    with state.transaction():
+        conversation["export_status"] = "unavailable" if reason else "complete"
+        if reason:
+            conversation["unavailable_reason"] = reason
+            state.issue("conversation_unavailable", cid, reason=reason)
+        else:
+            conversation.pop("unavailable_reason", None)
+            state.clear_issue("conversation_unavailable", cid)
+        state.conversation(conversation)
 
 
 def collect_threads(api, state, owner, origin, cutoff, progress, allow_partial):
-    for job in state.pending_threads():
+    for job in state.pending_threads(recheck_cached=True):
+        progress.check()
         _, cid, ts = job.split(":")
+        if reuse_complete_thread(state, job, cid, ts, cutoff):
+            progress.emit("threads", channel_id=cid, messages=state.count("messages"),
+                          cached=True)
+            continue
         def receive(rows):
             receive_messages(state, rows, cid, owner, origin, cutoff)
         try:

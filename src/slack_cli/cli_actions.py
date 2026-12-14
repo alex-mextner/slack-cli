@@ -38,9 +38,9 @@ def status_command(_ns, _log):
 
 
 def logout_command(ns, _log):
-    auth.logout(ns.provider, workspace=ns.workspace if ns.provider == "slack" else None,
-                origin="https://slack.com" if ns.provider == "slack" else ns.server)
-    output({"disconnected": ns.provider})
+    result = auth.logout(ns.provider, workspace=ns.workspace if ns.provider == "slack" else None,
+                         origin="https://slack.com" if ns.provider == "slack" else ns.server)
+    output(result)
     return 0
 
 
@@ -104,10 +104,26 @@ def import_command(ns, log):
 
 
 def server_import_command(ns, log):
+    from .migration_common import require
+    from .operator_credentials import read_credential
     from .server_import import server_import
-    result = server_import(ns.archive, team=ns.team, execute=ns.execute,
-                           progress=log.progress, identity_map=ns.identities, state_dir=ns.state_dir,
-                           allow_missing_attachments=ns.allow_missing_attachments)
+    require(not (ns.ssh_host and ns.oauth_stdin), "operator_auth_mode_conflict")
+    settings = {"team": ns.team, "execute": ns.execute, "progress": log.progress,
+                "identity_map": ns.identities, "state_dir": ns.state_dir,
+                "allow_missing_attachments": ns.allow_missing_attachments}
+    if ns.ssh_host:
+        from .operator_remote import import_remote
+        profile = auth.ensure("mattermost", origin=ns.server, browser=False)
+        result = import_remote(ns.archive, credential=profile, host=ns.ssh_host,
+                               user=ns.ssh_user, port=ns.ssh_port,
+                               executable=ns.remote_executable, **settings)
+    else:
+        credential = read_credential(sys.stdin.buffer) if ns.oauth_stdin else None
+        try:
+            result = server_import(ns.archive, operator_credential=credential, **settings)
+        finally:
+            if credential is not None:
+                credential.clear()
     output(result)
     return 0
 
