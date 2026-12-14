@@ -98,7 +98,7 @@ Primary references: [uv installation](https://docs.astral.sh/uv/getting-started/
 
 The Linux installer was executed from a fresh private directory, then run again. The pinned Python runtime, Pillow, packaged UI assets, command entry point, and upgrade of the earlier owned uv-tool launcher were checked. A real tiny synthetic SSH transfer through the existing operator account verified size, SHA256, private modes, repeated-transfer identity, and refusal to overwrite a conflicting file; that synthetic fixture was removed. No synthetic posts were imported into the live Mattermost server.
 
-The macOS bootstrap pins, shell branch, and generated launcher were reviewed. No macOS machine was available for a native installation run, so that run is not claimed.
+A real macOS Intel CI runner completed the fresh installation with Python and uv absent from the installer PATH, then repeated the installation. It verified CPython 3.12.15, Pillow 13.0.0 including PNG encoding, the packaged launcher and private file modes, and the actual Darwin mmctl 12.1.1 executable. The [recorded acceptance run](https://github.com/alex-mextner/slack-cli/actions/runs/49411914294) includes its receipt and logs. The Apple Silicon attempt was not acquired by a runner; GitHub reported macOS ARM64 capacity constraints. Apple Silicon installation is therefore not claimed as natively verified.
 
 
 ## Run the managed server import with your connected account

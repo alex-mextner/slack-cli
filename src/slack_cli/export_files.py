@@ -1,8 +1,9 @@
-"""Authenticated original attachments and credential-free custom emoji assets."""
+"""Verified authenticated attachments, source representations and custom emoji."""
 from __future__ import annotations
 
 import errno
 import hashlib
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,11 @@ from urllib.request import Request, build_opener
 
 from .export_api import FileUnavailable, NoRedirect, SlackAPIError, retry_delay, validate_file_url
 from .export_records import encode
+from .export_canvas import (CanvasHTML, CanvasRevisionChanged, canvas_cached,
+                            canvas_properties, canvas_source, is_canvas)
+from .export_video import (VideoRevisionChanged, is_slack_video, video_cached,
+                           video_opener, video_prefix, video_probe, video_properties,
+                           video_source, video_transfer_info)
 
 FILE_GONE = {"file_not_found", "file_deleted", "access_denied", "not_allowed",
              "no_permission", "file_access_denied"}
@@ -52,6 +58,8 @@ def resolve_file(api, original):
     if current.get("id") != fid:
         raise RuntimeError("Slack returned mismatched file metadata")
     info = {**original, **current}
+    if "subtype" not in current:
+        info.pop("subtype", None)
     if info.get("is_external") or info.get("mode") == "external" or info.get("filetype") == "remote":
         raise FileUnavailable("external_link_not_hosted_by_slack")
     if info.get("is_tombstoned") or info.get("mode") in {"tombstone", "hidden_by_limit"}:
@@ -90,12 +98,13 @@ def response_range(response, offset):
 
 
 def write_partial(response, path, offset, info, revision, progress):
+    canvas = CanvasHTML(response) if is_canvas(info) else None
     start = response_range(response, offset)
     sidecar = Path(str(path) + ".json")
     sidecar.write_text(encode({"revision": revision, "etag": response.headers.get("ETag")}))
     sidecar.chmod(0o600)
     received = 0
-    expected = info.get("size")
+    expected = canvas.expected if canvas else info.get("size")
     with path.open("ab" if start else "wb") as stream:
         path.chmod(0o600)
         while True:
@@ -103,6 +112,8 @@ def write_partial(response, path, offset, info, revision, progress):
             chunk = response.read(1024 * 1024)
             if not chunk:
                 break
+            if canvas:
+                canvas.feed_bytes(chunk)
             stream.write(chunk)
             received += len(chunk)
             progress.emit("attachments", file_id=info["id"], bytes=start + received,
@@ -112,15 +123,17 @@ def write_partial(response, path, offset, info, revision, progress):
     length = response.headers.get("Content-Length")
     if length is not None and received != int(length):
         raise RuntimeError("attachment response ended before its declared length")
-    if isinstance(expected, int) and start + received != expected:
+    if canvas:
+        canvas.finish(response, received)
+    elif isinstance(expected, int) and start + received != expected:
         raise RuntimeError("attachment size differs from current Slack metadata")
     return start + received
 
 
 def download_once(opener, url, part, info, revision, progress):
-    previous = partial_metadata(part, revision)
+    previous = {} if is_canvas(info) else partial_metadata(part, revision)
     offset = part.stat().st_size if part.exists() and previous.get("etag") else 0
-    expected = info.get("size")
+    expected = None if is_canvas(info) else info.get("size")
     if isinstance(expected, int) and offset > expected:
         offset = 0
     if isinstance(expected, int) and offset == expected and offset > 0:
@@ -140,19 +153,21 @@ def transient_file_retry(error, attempt):
 
 def incomplete_file_retry(error, attempt, part):
     from .export_api import ExportCancelled
-    if isinstance(error, (ExportCancelled, FileUnavailable)) or attempt == 5:
+    if isinstance(error, (ExportCancelled, FileUnavailable, CanvasRevisionChanged, VideoRevisionChanged)) or attempt == 5:
         raise error
     part.unlink(missing_ok=True)
     return min(30, 2 ** attempt)
 
 
-def transfer(opener, url, destination, info, progress):
+def transfer(opener, url, destination, info, progress, *, before_publish=None):
     part = Path(str(destination) + ".part")
     revision = metadata_revision(info)
     for attempt in range(6):
         try:
             size = download_once(opener, url, part, info, revision, progress)
             digest = sha256_file(part, progress)
+            if before_publish:
+                before_publish()
             part.replace(destination)
             Path(str(part) + ".json").unlink(missing_ok=True)
             return size, digest
@@ -161,7 +176,7 @@ def transfer(opener, url, destination, info, progress):
                 delay = file_http_error(error, attempt)
             finally:
                 error.close()
-        except (URLError, TimeoutError, ConnectionError, OSError) as error:
+        except (URLError, TimeoutError, ConnectionError, OSError, IncompleteRead) as error:
             delay = transient_file_retry(error, attempt)
         except RuntimeError as error:
             delay = incomplete_file_retry(error, attempt, part)
@@ -196,18 +211,79 @@ def save_file_result(state, fid, result):
             state.clear_issue("attachment_unavailable", fid)
 
 
+def verify_canvas_revision(api, original, before):
+    after, _ = resolve_file(api, original)
+    if (not is_canvas(after) or metadata_revision(after) != metadata_revision(before)
+            or canvas_source(after) != canvas_source(before)):
+        raise CanvasRevisionChanged("Slack Canvas changed while downloading; resume to read its current revision")
+
+
+def probe_video(api, url, progress):
+    for attempt in range(6):
+        try:
+            return video_probe(api.open_file, url)
+        except HTTPError as error:
+            try:
+                delay = file_http_error(error, attempt)
+            finally:
+                error.close()
+        except (URLError, TimeoutError, ConnectionError, OSError, IncompleteRead) as error:
+            delay = transient_file_retry(error, attempt)
+        progress.pause(delay, attempt=attempt + 1)
+    raise RuntimeError("Slack video probe retries exhausted")
+
+
+def verify_video_revision(api, original, info, proof, part, progress):
+    after, url = resolve_file(api, original)
+    if (not is_slack_video(after) or metadata_revision(after) != metadata_revision(info)
+            or video_source(after) != video_source(info)):
+        raise VideoRevisionChanged("Slack video source metadata changed during download")
+    if probe_video(api, url, progress) != proof:
+        raise VideoRevisionChanged("Slack video rendition changed after download")
+    video_prefix(part, proof)
+
+
+def attachment_record(info, size, digest, properties=None):
+    name = info.get("name") or info.get("title") or info["id"]
+    result = {"file_id": info["id"], "name": name, "mimetype": info.get("mimetype"),
+              "available": True, "bytes": size, "sha256": digest,
+              "source_revision": metadata_revision(info), "source_size": info.get("size"),
+              "source_updated": info.get("updated") or info.get("edit_timestamp"),
+              **(properties or {})}
+    filename = safe_name(result["name"])
+    kind = result.get("representation", {}).get("kind")
+    extension = {"slack_canvas_html": ".html", "slack_video_mp4": ".mp4"}.get(kind)
+    if extension and not filename.lower().endswith(extension):
+        filename = filename[:160-len(extension)] + extension
+    result["path"] = "slack-archive/files/" + info["id"] + "/" + filename
+    return result
+
+
+def video_attachment_result(api, original, info, url, old_result, destination, progress):
+    proof = probe_video(api, url, progress)
+    if (cached_file(old_result, destination, metadata_revision(info), progress)
+            and video_cached(old_result, info, proof)):
+        return old_result
+    part = Path(str(destination) + ".part")
+    verify = lambda: verify_video_revision(api, original, info, proof, part, progress)
+    size, digest = transfer(video_opener(api.open_file, proof), url, destination,
+                            video_transfer_info(info, proof), progress, before_publish=verify)
+    return attachment_record(info, size, digest, video_properties(info, proof))
+
+
 def attachment_result(api, original, old_result, destination, progress):
     info, url = resolve_file(api, original)
+    if is_slack_video(info):
+        return video_attachment_result(api, original, info, url, old_result, destination, progress)
     revision = metadata_revision(info)
-    if cached_file(old_result, destination, revision, progress):
+    canvas = is_canvas(info)
+    if (cached_file(old_result, destination, revision, progress)
+            and (not canvas or canvas_cached(old_result, info))):
         return old_result
-    size, digest = transfer(api.open_file, url, destination, info, progress)
-    name = info.get("name") or info.get("title") or info["id"]
-    return {"file_id": info["id"], "name": name, "mimetype": info.get("mimetype"),
-            "available": True, "bytes": size, "sha256": digest,
-            "path": "slack-archive/files/" + info["id"] + "/" + safe_name(name),
-            "source_revision": revision, "source_size": info.get("size"),
-            "source_updated": info.get("updated") or info.get("edit_timestamp")}
+    verify = (lambda: verify_canvas_revision(api, original, info)) if canvas else None
+    size, digest = transfer(api.open_file, url, destination, info, progress,
+                            before_publish=verify)
+    return attachment_record(info, size, digest, canvas_properties(info) if canvas else None)
 
 
 def collect_files(api, state, progress):

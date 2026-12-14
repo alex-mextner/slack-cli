@@ -79,7 +79,7 @@ def export_command(ns, log):
     try:
         report = export(credential["workspace_id"], ns.scope, ns.output, token=token,
                         progress=log.progress, cancel=cancelled, resume=not ns.no_resume,
-                        allow_partial=ns.allow_partial)
+                        allow_partial=ns.allow_partial, channels=getattr(ns, "channels", None))
     except KeyboardInterrupt:
         cancelled.set()
         raise

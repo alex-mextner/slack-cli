@@ -17,9 +17,9 @@ The setup window has **Connect Slack** and **Connect Mattermost** buttons. Login
 Source installation requires Python 3.11 or newer:
 
 ```sh
-python3 -m venv ~/.local/share/glide-slack-cli/venv
-~/.local/share/glide-slack-cli/venv/bin/pip install .
-~/.local/share/glide-slack-cli/venv/bin/slack-cli
+python3 -m venv ~/.local/share/glide-slack-cli-source/venv
+~/.local/share/glide-slack-cli-source/venv/bin/pip install .
+~/.local/share/glide-slack-cli-source/venv/bin/slack-cli
 ```
 
 The portable installer prepares its own user-local Python environment. It installs the image decoder used to validate custom emoji and downloads the exact supported `mmctl` release when an import needs it. `mmctl` archive and executable SHA256 values are checked before execution. The current native target is Mattermost **12.1.1**.
@@ -35,7 +35,7 @@ slack-cli export --workspace TXXXXXXXX --scope dm --output ~/Downloads/slack-per
 slack-cli inspect ~/Downloads/slack-all.zip
 ```
 
-The archive includes public and private channels accessible to the authorized account, direct and group conversations, message timestamps, authors, replies, observed reactions, original attachment bytes, custom emoji and source metadata. It preserves exact Slack source keys independently of Mattermost's millisecond timestamps.
+The archive includes public and private channels accessible to the authorized account, direct and group conversations, message timestamps, authors, replies, observed reactions, downloaded attachment bytes, custom emoji and source metadata. Slack-rendered Canvas HTML and native video clip renditions carry explicit provenance and retain their original source metadata. It preserves exact Slack source keys independently of Mattermost's millisecond timestamps.
 
 Exports save private checkpoints next to the output. An interruption retains pagination and file progress. Re-running the same command resumes that checkpoint. A **new export** uses a new output path and a new snapshot cutoff; an existing archive is never overwritten.
 
@@ -98,7 +98,7 @@ slack-cli dm-import --archive slack-personal.zip \
   --identities identities.json --output mattermost-personal.zip
 ```
 
-This requires an explicit complete mapping and does not run the import. The normal `import` and `server-import` commands automate native validation, execution and verification.
+This requires an explicit complete mapping and does not run the import. Groups with more than eight members require the full import preview so the operator can review the private-channel fallback and its exact membership; offline conversion rejects those groups. The normal `import` and `server-import` commands automate native validation, execution and verification.
 
 ## Private state and diagnostics
 
@@ -113,3 +113,9 @@ CI installs the built package in a clean environment and runs the regression sui
 The Slack Markdown renderer and managed maintenance design preserve behavior from the earlier reviewed `chatapp-slack-import` package in Glide infrastructure. They are packaged here with regression coverage. Runtime operation does not depend on that checkout.
 
 Release completion requires the recorded reviews and green native acceptance results. Live workspace authorization and source completeness are reported separately from synthetic fixture coverage.
+
+## Membership effects
+
+The import preview lists each missing active channel membership and the native audit notice Mattermost will record when it is added. Joining a destination team also follows that team's configured default public-channel membership rules; those effects appear in the same preview. These notices describe the migration-time membership action. Historical messages retain their original authors and timestamps.
+
+Existing account passwords, authentication settings, email verification, roles, profile fields and preferences are preserved. The importer reads those fields back after execution. Repeating an unchanged import reuses existing memberships and creates no additional membership notices.

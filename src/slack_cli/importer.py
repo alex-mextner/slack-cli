@@ -15,11 +15,10 @@ from .import_target import (
     scan_posts,
     selected_messages,
     reconcile_users,
-    apply_memberships,
     verify_channel_workspaces,
     verify_source_bindings,
-    preflight_memberships,
 )
+from .import_memberships import (membership_plan, apply_memberships, protected_accounts, verify_accounts)
 from .import_updates import plan_updates, apply_updates
 from .import_verify import verify_import
 from .import_emoji_target import prepare_emoji, verify_emoji
@@ -76,7 +75,9 @@ class ImportSession:
         )
         self.assets = source.verify_assets(progress)
         self.emoji = prepare_emoji(client, source)
-        self.users = resolve_identities(source, client.users(), identity_map)
+        targets = client.users()
+        self.users = resolve_identities(source, targets, identity_map)
+        self.accounts = protected_accounts(targets, self.users)
         self.destination = destination_team(client, team)
         self.channels = channel_plans(source, self.users, team)
         bind_channels(client, source, self.users, self.channels, self.destination)
@@ -89,9 +90,10 @@ class ImportSession:
             )
         verify_historical_workspaces(self.users, self.existing)
         verify_source_bindings(source, self.users, self.channels, self.existing)
-        self.membership_changes = preflight_memberships(
-            client, self.channels, self.users
+        self.memberships = membership_plan(
+            client, self.channels, self.users, self.destination, targets
         )
+        self.membership_changes = len(self.memberships["memberships"])
         validate_native_posts(source, self.users, self.channels, self.existing)
         self.updates, self.conflicts, self.equivalent = plan_updates(
             source, self.users, self.channels, self.existing
@@ -167,6 +169,8 @@ class ImportSession:
             "emoji": self.emoji,
             "tool": runtime_identity(),
             "membership_changes": self.membership_changes,
+            "membership_plan": self.memberships,
+            "existing_accounts_digest": hashlib.sha256(canonical(self.accounts).encode()).hexdigest(),
             "largest_attachment_bytes": self.largest_attachment(),
             "channel_plan": self.channel_preview(),
             "private_group_fallbacks": [
@@ -225,7 +229,9 @@ class ImportSession:
         bind_channels(
             self.client, self.source, self.users, self.channels, self.destination
         )
-        apply_memberships(self.client, self.channels, self.users, self.destination)
+        memberships = apply_memberships(
+            self.client, self.channels, self.users, self.destination, self.memberships
+        )
         posts = scan_posts(
             self.client, self.source.workspace, self.channels, self.progress
         )
@@ -233,6 +239,8 @@ class ImportSession:
             self.client, self.source, self.users, self.channels, posts, self.progress
         )
         result.update(verify_emoji(self.client, self.source))
+        result["existing_accounts_preserved"] = verify_accounts(self.client, self.accounts)
+        result["membership_operations"] = memberships
         self.source.unchanged()
         return result
 

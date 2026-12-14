@@ -28,6 +28,18 @@ Progress events include a `stage` and stage-specific counters. Stages are `inven
 
 The return dictionary includes `archive`, the final ZIP `sha256`, `state_dir`, `messages`, `replies`, `conversations`, file counts, `snapshot_cutoff_ts`, `exception_count`, `export_state`, and the complete manifest.
 
+## Exporting explicitly selected conversations
+
+The optional Python argument `channels=["CEXAMPLE1"]`, or repeatable CLI `--channel CEXAMPLE1`, selects exact conversation IDs. IDs are validated, deduplicated and sorted before authorization/checkpoint creation. A selected export reads each conversation through `conversations.info` and then uses the same paginated membership, history, thread, profile, reaction and attachment pipeline as a regular export.
+
+```sh
+slack-cli export --scope all --channel CEXAMPLE1 --output selected-conversation.zip
+```
+
+Use a fresh output/checkpoint for a supplemental export. Explicit selection is part of its checkpoint binding and appears as `selected_channels` in the manifest. Changing the selected IDs refuses resume. The default full/personal inventory and its existing checkpoint binding are unchanged when no IDs are supplied. `--scope dm` still rejects a selected non-DM; an inaccessible or mismatched explicit ID stops collection instead of falling back to a broader workspace export.
+
+A selected file-comment conversation retains its exact source ID, raw subtype and thread timestamps. Its type and private membership come from the normal conversation APIs; `source_kind: "file_conversation"` is present only when Slack explicitly returns `is_file=true`. No parent document or access list is inferred from names, matching ID suffixes, authors, or a separately shared file. Unavailable memberships stay explicitly unavailable. This supports a small supplemental archive for a known readable conversation omitted by Slack's inventory endpoint, while preserving the same workspace/channel/timestamp source keys for later import.
+
 ## Reusing replies already present in history
 
 Some history pages already contain complete threads. Before requesting that thread again, the exporter requires a successful, unrestricted history checkpoint, a consistent root, an exact integer reply count matching unique valid child keys, and a maximum child timestamp exactly equal to the root's latest reply. Every child must belong to the same channel and thread and fall within the persisted snapshot cutoff. Partial pagination, missing or excess replies, unresolved source exceptions, malformed metadata, and uncertain cutoff data take the normal replies API path.
@@ -45,7 +57,7 @@ This avoids redundant reads of content already observed during the history walk.
 | `users.json` | Referenced authors, members, reaction actors and mentions with available Slack profiles and email |
 | `messages.jsonl` | One normalized source message per line, including raw Slack observation |
 | `attachments.json` | Availability, hash, size and exact ZIP path for every distinct referenced Slack file ID |
-| `files/F…/safe-name` | Original binary bytes, deduplicated by Slack file ID |
+| `files/F…/safe-name` | Downloaded bytes, with explicit provenance for rendered representations, deduplicated by Slack file ID |
 | `emoji.json` | Custom emoji catalog, aliases and binary metadata |
 | `emoji/…` | Custom emoji binary assets when available |
 | `exceptions.jsonl` | Explicit unavailable/incomplete source objects; one JSON object per line |
@@ -66,6 +78,8 @@ Paths in tables above are relative to `slack-archive/`; all `path` fields in met
 `exception_count`, `exceptions_path`, and `exceptions_by_kind` describe the exception inventory. It is intentionally stored separately to avoid an unbounded manifest. Attachment counts are `attachment_files_total`, `attachment_files_available`, `attachment_files_unavailable`, and `attachment_bytes`. `binary_attachments_downloaded` is true only when every referenced file is available.
 
 Known inaccessible conversations or memberships, unavailable files, incomplete reaction actors, unavailable human profiles/email and unavailable custom emoji are reported. A missing thread root or a before-cutoff reply-count mismatch **fails publication by default** and retains a retryable job; it cannot silently become a successful export on the next run. `allow_partial=True` is an explicit advanced option to preserve such incomplete source material and still carries exceptions.
+
+Inspection can read a version 2 archive explicitly marked `complete_with_exceptions` when missing source roots leave orphan replies. It preserves every reply and reports exact `orphan_thread_count` and `orphan_reply_count`, up to 100 exact channel/reply/root diagnostics, and the number of omitted diagnostic entries. Such a result includes `importable: false`. The strict archive reader used by native import and conversion still rejects `orphan_thread` before preparing or mutating the destination, even when missing attachments are explicitly allowed. No root, membership, or message is invented or discarded. A complete archive or legacy version 1 archive cannot opt into this inspection exception; malformed timestamps and nested threads remain errors. Absence of `importable: false` is not a substitute for normal destination preflight.
 
 No API export can restore material deleted before collection, history hidden by retention, content outside the grant, or arbitrary external file bytes. The cutoff applies to message **creation**; edits, reactions, membership and file metadata are live observations over the export interval. This is not an atomic historical database snapshot.
 
@@ -134,7 +148,17 @@ The root has a null normalized `thread_ts`; a reply references the original root
 }
 ```
 
-Every distinct referenced file receives one record. An unavailable record has no fabricated bytes. The exporter re-reads `files.info`, validates source size when provided, hashes downloaded bytes, verifies resumed cache bytes and verifies the same hash while packaging. A partial transfer resumes with Range and If-Range only when it has a matching source revision and ETag.
+Every distinct referenced file receives one record. An unavailable record has no fabricated bytes. The exporter re-reads `files.info`, validates source size for ordinary files when provided, hashes downloaded bytes, verifies resumed cache bytes and verifies the same hash while packaging. A partial transfer resumes with Range and If-Range only when it has a matching source revision and ETag.
+
+Slack canvases with the exact source type `mode=quip`, `filetype=quip`, `mimetype=application/vnd.slack-docs` are downloaded as Slack-rendered HTML. The original `source_size` may differ from the rendered bytes. Their attachment record uses an `.html` name and `text/html` MIME type, retains the original fields in `source_metadata`, and records `representation.kind: "slack_canvas_html"`. Actual `bytes` and SHA-256 always describe the archived HTML unchanged.
+
+This exception requires HTTP 200, HTML MIME type, complete Content-Length or native HTTP chunk framing, valid UTF-8, and a complete Slack `quip-canvas-content` renderer envelope. Login forms, interactive error pages, unframed responses and incomplete documents fail. Canvas partials always restart from byte zero; their source size is never used as a completed-download length. Before publication, `files.info` is read again and the source revision/metadata must remain unchanged. A changed revision leaves the checkpoint resumable and does not mark the downloaded representation available. Cached Canvas bytes additionally require this verified representation provenance. Ordinary file size checks are unchanged.
+
+The `representation.limitations` field states that HTML may retain external resource references and represents Slack's rendered document rather than its internal editing format. External web images/assets are not crawled or claimed to be an autonomous visual copy. See Slack's official [Canvas export description](https://slack.com/help/articles/220556107-How-to-read-Slack-data-exports#how-to-view-canvases).
+
+Slack native clips use a separate, narrowly typed representation: `mode=hosted`, `filetype=mp4`, `mimetype=video/mp4`, `subtype=slack_video`, and `is_external=false`. Only the documented `url_private_download` or `url_private` URL is used. Slack may report the original upload size while serving an MP4 rendition with a different size. The exporter first requires a complete 32-byte HTTP range response, valid MP4 signature, strong ETag, and explicit Content-Range total. That total becomes the expected transfer length; generic file size checks are not relaxed.
+
+Every full or resumed clip response must match the proven resource size, MIME type and ETag. Resume is bound to both the source revision and that rendition ETag. Before publishing the bytes, the exporter re-reads `files.info` and repeats the bounded range probe; changed source metadata or a changed rendition stops publication. The original metadata and `source_size` remain separate from actual `bytes` and SHA-256. The record has `representation.kind: "slack_video_mp4"`, HTTP total, ETag, prefix hash, and an explicit limitation: Slack's provided MP4 rendition is not guaranteed to be the original upload. Cached renditions require the same current proof.
 
 Slack credentials are attached only to an HTTPS URL whose parsed host exactly matches the expected Slack file host. Every redirect is checked before another authenticated request is constructed. Remote file URLs are never requested with a Slack token. HTTP 403, deletion, retention, external references and unsupported originals remain explicit unavailable records.
 
@@ -149,6 +173,7 @@ A binary record contains `name`, `available: true`, `path`, `sha256`, and `bytes
 - [Conversation history and pagination](https://docs.slack.dev/reference/methods/conversations.history/)
 - [Conversation replies and pagination](https://docs.slack.dev/reference/methods/conversations.replies/)
 - [Conversation inventory](https://docs.slack.dev/reference/methods/conversations.list/)
+- [Explicit conversation metadata](https://docs.slack.dev/reference/methods/conversations.info/)
 - [File object and external-file semantics](https://docs.slack.dev/reference/objects/file-object/)
 - [Credential routing when downloading files](https://docs.slack.dev/messaging/working-with-files/#downloading-files)
 - [User directory](https://docs.slack.dev/reference/methods/users.list/)

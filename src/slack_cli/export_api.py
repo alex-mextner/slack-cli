@@ -12,7 +12,7 @@ from .auth_config import SLACK_SCOPES
 
 SCOPES = list(SLACK_SCOPES)
 METHODS = {
-    "auth.test", "conversations.list", "conversations.history",
+    "auth.test", "conversations.list", "conversations.info", "conversations.history",
     "conversations.replies", "conversations.members", "users.list",
     "users.info", "bots.info", "files.info", "reactions.get", "emoji.list",
 }

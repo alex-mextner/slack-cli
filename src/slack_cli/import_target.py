@@ -69,9 +69,26 @@ def _scoped_channel(plan, regular, team):
     return target
 
 
+def _legacy_channel_by_source(plan, regular, team):
+    if not team:
+        return None
+    purpose = "Historical Slack conversation " + plan["source_id"]
+    matches = [row for row in regular
+               if row["team_id"] == team["id"] and row.get("purpose") == purpose]
+    require(len(matches) <= 1, "ambiguous_legacy_destination_channel",
+            channel_id=plan["source_id"])
+    if not matches:
+        return None
+    plan["needs_workspace_proof"] = True
+    plan["legacy_name_candidate"] = matches[0]["name"]
+    return matches[0]
+
+
 def _find_channel(plan, regular, team):
     target = _channel_named(plan, regular, team, plan["name"])
-    if not target or plan["purpose"] in target.get("purpose", ""):
+    if not target:
+        return _legacy_channel_by_source(plan, regular, team)
+    if plan["purpose"] in target.get("purpose", ""):
         return target
     legacy = "Historical Slack conversation " + plan["source_id"]
     if legacy in target.get("purpose", ""):
@@ -80,21 +97,30 @@ def _find_channel(plan, regular, team):
     return _scoped_channel(plan, regular, team)
 
 
+def _workspace_channel_proofs(archive, posts):
+    proven = set()
+    for post in posts.values():
+        source = post.get("props", {}).get("chatapp_slack_import", {})
+        if source.get("workspace_id") == archive.workspace:
+            proven.add((source.get("channel_id"), post["channel_id"]))
+    return proven
+
+
 def verify_channel_workspaces(client, archive, users, plans, team, posts):
-    proven = {
-        (
-            post.get("props", {}).get("chatapp_slack_import", {}).get("channel_id"),
-            post["channel_id"],
-        )
-        for post in posts.values()
-    }
+    proven = _workspace_channel_proofs(archive, posts)
     changed = False
     regular = None
     for plan in plans.values():
-        if not plan.pop("needs_workspace_proof", False):
+        if not plan.get("needs_workspace_proof"):
             continue
         if (plan["source_id"], plan.get("target_id")) in proven:
+            plan.pop("needs_workspace_proof", None)
+            if "legacy_name_candidate" in plan:
+                plan["name"] = plan.pop("legacy_name_candidate")
             continue
+        require(not plan.get("legacy_name_candidate"),
+                "legacy_channel_workspace_unverified", channel_id=plan["source_id"])
+        plan.pop("needs_workspace_proof", None)
         if regular is None:
             regular = client.channels()
         plan.pop("target_id", None)
@@ -245,47 +271,10 @@ def reconcile_users(client, users):
     return users
 
 
-def _ensure_team_member(client, team, user):
-    try:
-        client.request("GET", "/teams/" + team["id"] + "/members/" + user["id"])
-    except MigrationError as error:
-        if error.details.get("status") != 404:
-            raise
-        client.request(
-            "POST",
-            "/teams/" + team["id"] + "/members",
-            {"team_id": team["id"], "user_id": user["id"]},
-        )
 
 
-def _apply_channel_members(client, plan, users, team):
-    cid = plan["target_id"]
-    current = {item["user_id"] for item in client.members(cid)}
-    for uid in plan["members"]:
-        user = users[uid]
-        if user["id"] in current or user["disabled"]:
-            continue
-        _ensure_team_member(client, team, user)
-        client.request(
-            "POST",
-            "/channels/" + cid + "/members",
-            {"user_id": user["id"], "post_root_id": ""},
-        )
 
 
-def apply_memberships(client, plans, users, team):
-    changes = membership_changes(client, plans, users)
-    if not changes:
-        return
-    preflight_memberships(client, plans, users)
-    for plan, uid in changes:
-        user = users[uid]
-        _ensure_team_member(client, team, user)
-        client.request(
-            "POST",
-            "/channels/" + plan["target_id"] + "/members",
-            {"user_id": user["id"]},
-        )
 
 
 def verify_posts(archive, users, plans, existing):
@@ -336,32 +325,3 @@ def verify_source_bindings(archive, users, plans, existing):
             slack_id=row["user_id"],
             target_user_id=post["user_id"],
         )
-
-
-def membership_changes(client, plans, users):
-    result = []
-    for plan in plans.values():
-        if plan["kind"] != "channel":
-            continue
-        current = (
-            {item["user_id"] for item in client.members(plan["target_id"])}
-            if plan.get("target_id")
-            else set()
-        )
-        for uid in plan["members"]:
-            user = users[uid]
-            if user["id"] and not user["disabled"] and user["id"] not in current:
-                result.append((plan, uid))
-    return result
-
-
-def preflight_memberships(client, plans, users):
-    changes = membership_changes(client, plans, users)
-    if changes:
-        settings = client.request("GET", "/config")
-        require(
-            settings.get("TeamSettings", {}).get("EnableJoinLeaveMessageByDefault")
-            is False,
-            "silent_membership_requires_server_import",
-        )
-    return len(changes)

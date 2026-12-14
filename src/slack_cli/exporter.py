@@ -17,6 +17,7 @@ from .export_history import (collect_emoji, collect_histories, collect_profiles,
                              collect_reactions, collect_threads, inventory)
 from .export_records import encode, normalize
 from .export_state import State
+from .export_selection import canonical_channels, selected_inventory
 
 
 def manifest():
@@ -62,7 +63,10 @@ def collect(api, state, binding, progress, allow_partial):
             state.set_meta("cutoff", cutoff)
             state.actor(binding["owner"])
     progress.emit("inventory", resumed=bool(state.job("inventory")))
-    inventory(api, state, binding["scope"], progress)
+    if "channels" in binding:
+        selected_inventory(api, state, binding["scope"], binding["channels"], progress)
+    else:
+        inventory(api, state, binding["scope"], progress)
     collect_histories(api, state, binding["owner"], binding["origin"], cutoff, progress)
     collect_threads(api, state, binding["owner"], binding["origin"], cutoff, progress, allow_partial)
     collect_reactions(api, state, progress)
@@ -74,13 +78,14 @@ def collect(api, state, binding, progress, allow_partial):
 
 
 def export(workspace, scope, output, *, token=None, progress=None, cancel=None,
-           resume=True, state_dir=None, allow_partial=False):
+           resume=True, state_dir=None, allow_partial=False, channels=None):
     """Export into a create-only ZIP; cancellation/failures retain private staging.
 
     token may be an OAuth user token or a zero-argument provider that refreshes it.
     progress receives dictionaries; cancel may be threading.Event or a callable.
-    A checkpoint is bound to workspace, owner, scope, origin, and output path.
+    A checkpoint is bound to workspace, owner, scope, origin, output and explicit channels.
     """
+    channels = canonical_channels(channels)
     output = Path(output).expanduser().absolute()
     if output.exists() or output.is_symlink():
         raise ValueError("output already exists; choose a new output for a fresh export")
@@ -93,6 +98,8 @@ def export(workspace, scope, output, *, token=None, progress=None, cancel=None,
     api, owner, origin = authorized_session(workspace, token, progress=notifier)
     binding = {"workspace": workspace, "owner": owner, "origin": origin,
                "scope": scope, "output": str(output.resolve())}
+    if channels is not None:
+        binding["channels"] = channels
     staging = Path(state_dir).expanduser() if state_dir else output.with_name(output.name + ".work")
     with State(staging, binding, resume=resume) as state:
         cutoff = collect(api, state, binding, notifier, allow_partial)

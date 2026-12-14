@@ -67,6 +67,8 @@ def _export_parser(commands):
     p = commands.add_parser("export", help="sign in and save messages, threads, reactions and attachments")
     p.add_argument("--workspace", default=DEFAULT_WORKSPACE)
     p.add_argument("--scope", choices=("all", "dm"), default="dm")
+    p.add_argument("--channel", dest="channels", action="append", metavar="ID",
+                   help="export an exact conversation ID; repeat to select more (scope still applies)")
     p.add_argument("--output", type=Path, default=Path(default_output()))
     p.add_argument("--no-browser", action="store_true", help="require an existing connected account")
     p.add_argument("--no-resume", action="store_true", help="require a fresh checkpoint and output path")

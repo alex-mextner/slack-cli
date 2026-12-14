@@ -76,6 +76,7 @@ def summary(state, binding, cutoff):
         "source": "official Slack Web API (user OAuth)",
         "workspace": {"id": binding["workspace"], "domain": binding["origin"]},
         "self": {"id": binding["owner"]}, "scope": binding["scope"],
+        **({"selected_channels": binding["channels"]} if "channels" in binding else {}),
         "snapshot_cutoff_ts": cutoff,
         "started_at": state.get_meta("created_at"),
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -101,7 +102,8 @@ def summary(state, binding, cutoff):
             "Slack retention, deleted content, inaccessible conversations, and external files cannot be recovered.",
             "The cutoff limits message creation times; Slack supplies live edits, reactions and memberships, not an atomic historical snapshot.",
             "Reaction counts can exceed the actor IDs exposed by Slack, even with reactions.get full=true.",
-            "Canvas content is included only when Slack exposes a downloadable original; other source file references remain explicit exceptions.",
+            "Downloadable Canvas HTML retains source metadata and explicit representation provenance; its external resource references are not fetched.",
+            "Native Slack video clips retain source metadata and a verified MP4 rendition; these bytes may differ from the original upload.",
         ],
     }
 

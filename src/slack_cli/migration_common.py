@@ -13,6 +13,7 @@ class MigrationError(ValueError):
     def __init__(self, code, **details):
         self.code, self.details = code, details
         friendly = {
+            "offline_group_requires_server": "This group exceeds Mattermost's eight-person native group limit. Use import or server-import to preview a private channel with the exact original members.",
             "server_operator_root_required": "Run sudo slack-cli server-import ARCHIVE on the managed ChatApp server; ordinary exports need no administrator privileges.",
             "managed_chatapp_required": "Run this command on the managed ChatApp server, where its local socket and configuration are available.",
             "mattermost_system_admin_required": "Sign in as a Mattermost system administrator, or give the archive to the managed server operator.",

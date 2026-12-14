@@ -50,7 +50,9 @@ def read_json(z, name, default=None):
 
 
 class Archive:
-    def __init__(self, path):
+    def __init__(self, path, *, allow_incomplete_threads=False):
+        self.allow_incomplete_threads = allow_incomplete_threads
+        self.thread_diagnostics = []
         self.path = Path(path)
         self.sha256 = digest_file(path)
         self.zip = zipfile.ZipFile(path)
@@ -160,7 +162,12 @@ class Archive:
         )
 
     def _messages(self):
-        with self.zip.open(PREFIX + "messages.jsonl") as stream:
+        member = PREFIX + "messages.jsonl"
+        try:
+            info = self.zip.getinfo(member)
+        except KeyError:
+            raise MigrationError("archive_member_missing", member=member) from None
+        with self.zip.open(info) as stream:
             for line in iter(lambda: stream.readline(JSON_LIMIT + 1), b""):
                 require(len(line) <= JSON_LIMIT, "message_line_too_large")
                 require(line.strip(), "empty_message_record")
@@ -204,6 +211,17 @@ class Archive:
             require(type(item.get("count", 0)) is int and item.get("count", 0) >= 0,
                     "invalid_reaction_count")
 
+    def _record_orphan(self, cid, ts, parent):
+        require(
+            self.allow_incomplete_threads and self.manifest["format_version"] == 2
+            and self.export_state == "complete_with_exceptions",
+            "orphan_thread", channel_id=cid, ts=ts, thread_ts=parent,
+        )
+        require(timestamp(ts)[0] > timestamp(parent)[0], "reply_precedes_root")
+        self.thread_diagnostics.append({
+            "code": "orphan_thread", "channel_id": cid, "ts": ts, "thread_ts": parent,
+        })
+
     def _threads(self):
         for (cid, ts), row in self.messages.items():
             parent = row.get("thread_ts")
@@ -211,7 +229,10 @@ class Archive:
                 row["is_thread_reply"] = False
                 continue
             root = self.messages.get((cid, parent))
-            require(root is not None, "orphan_thread", channel_id=cid, ts=ts)
+            if root is None:
+                self._record_orphan(cid, ts, parent)
+                row["is_thread_reply"] = True
+                continue
             require(timestamp(ts)[0] > timestamp(parent)[0], "reply_precedes_root")
             require(
                 not root.get("is_thread_reply")
@@ -279,8 +300,20 @@ def export_status(manifest):
     return state
 
 
+def thread_inspection(source):
+    diagnostics = source.thread_diagnostics
+    roots = {(row["channel_id"], row["thread_ts"]) for row in diagnostics}
+    return {
+        "orphan_thread_count": len(roots),
+        "orphan_reply_count": len(diagnostics),
+        "thread_diagnostics": diagnostics[:100],
+        "thread_diagnostics_truncated": max(0, len(diagnostics) - 100),
+        **({"importable": False} if diagnostics else {}),
+    }
+
+
 def inspect_archive(path):
-    with Archive(path) as source:
+    with Archive(path, allow_incomplete_threads=True) as source:
         refs = [
             file.get("id")
             for row in source.messages.values()
@@ -305,4 +338,5 @@ def inspect_archive(path):
             "downloaded": available,
             "unavailable": len(set(refs)) - available,
             "export_state": source.export_state,
+            **thread_inspection(source),
         }

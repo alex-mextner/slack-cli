@@ -19,6 +19,7 @@ from slack_cli.importer import import_archive
 from slack_cli.mm_api import Mattermost
 from slack_cli.mmctl import ensure_mmctl
 from slack_cli.migration_common import MigrationError, save_json
+from native_memberships import (account_profiles, membership_inventory, notice_inventory, wait_notices)
 from native_oauth import public_oauth_profile, preserved_borrowed_session
 from slack_cli.run_log import RunLog
 
@@ -265,6 +266,8 @@ def verify_self_direct(client, member, posts, bundle):
 
 def acceptance_with_client(root, log, client, owner, member):
     token = client.token
+    account_ids = {owner["id"], member["id"]}
+    profiles = account_profiles(client, account_ids)
     binary = ensure_mmctl("12.1.1", cache=root / "native-client", progress=log.progress)
     source = root / "source.zip"
     archive(source)
@@ -294,6 +297,9 @@ def acceptance_with_client(root, log, client, owner, member):
     assert first["native_validation"]["status"] == "verified_existing_references"
     assert first["native_validation"]["compatibility"]["matched_errors"] > 0
     before = inventory(client)
+    notices = wait_notices(client, "slack-test", first["membership_plan"]["expected_notices"])
+    memberships = membership_inventory(client, "slack-test")
+    assert account_profiles(client, account_ids) == profiles
     assert len(before) == 11
     verify_self_direct(client, member, before, first["bundle"]["path"])
     again = import_archive(
@@ -306,6 +312,10 @@ def acceptance_with_client(root, log, client, owner, member):
         progress=log.progress,
     )
     assert again["messages_to_import"] == 0
+    assert again["membership_changes"] == 0
+    assert set(notice_inventory(client, "slack-test")) == set(notices)
+    assert membership_inventory(client, "slack-test") == memberships
+    assert account_profiles(client, account_ids) == profiles
     assert {key: p["id"] for key, p in inventory(client).items()} == {
         key: p["id"] for key, p in before.items()
     }
@@ -345,11 +355,10 @@ def acceptance_with_client(root, log, client, owner, member):
     assert {key: post.get("file_ids", []) for key, post in before.items()} == {
         key: after[key].get("file_ids", []) for key in before
     }
-    for channel in client.request("GET", "/users/" + owner["id"] + "/channels"):
-        for post in client.posts(channel["id"]):
-            assert not post.get("type", "").startswith(
-                ("system_join_channel", "system_add_to_channel")
-            ), post["type"]
+    assert third["membership_changes"] == 0
+    assert set(notice_inventory(client, "slack-test")) == set(notices)
+    assert membership_inventory(client, "slack-test") == memberships
+    assert account_profiles(client, account_ids) == profiles
     for original in ("slack_test_pixel", "slack_test_alias"):
         target = first["emoji"]["mapping"][original]
         assert client.request("GET", "/emoji/name/" + target)["name"] == target
@@ -364,7 +373,10 @@ def acceptance_with_client(root, log, client, owner, member):
         "source_edit_same_post_id": True,
         "self_direct_messages": 2,
         "passwords_and_file_ids_preserved": True,
-        "join_messages": 0,
+        "native_membership_notices": len(notices),
+        "unexpected_native_notices": 0,
+        "replay_additional_memberships_and_notices": 0,
+        "account_auth_profile_and_preferences_preserved": True,
         "first": first["verification"],
         "replay": again["verification"],
     }
