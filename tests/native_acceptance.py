@@ -6,6 +6,8 @@ import hashlib
 import io
 import json
 import os
+import re
+import sys
 from pathlib import Path
 import tempfile
 import time
@@ -16,7 +18,7 @@ from slack_cli.archive_input import Archive
 from slack_cli.importer import import_archive
 from slack_cli.mm_api import Mattermost
 from slack_cli.mmctl import ensure_mmctl
-from slack_cli.migration_common import MigrationError
+from slack_cli.migration_common import MigrationError, save_json
 from native_oauth import public_oauth_profile, preserved_borrowed_session
 from slack_cli.run_log import RunLog
 
@@ -362,11 +364,14 @@ def rejected_import(root, log, owner, credential):
     raise AssertionError("native failure fixture unexpectedly accepted a changed plan")
 
 
-def acceptance(root, log):
+def acceptance(root, log, secrets=None):
     ready()
-    admin, _, owner, member = accounts()
+    secrets = [] if secrets is None else secrets
+    admin, token, owner, member = accounts()
+    secrets.append(token)
     try:
         with public_oauth_profile(admin, owner, DECLARED_ORIGIN) as (credential, proof):
+            secrets.append(credential["access_token"])
             with preserved_borrowed_session(ORIGIN, owner, credential) as client:
                 result = acceptance_with_client(root, log, client, owner, member)
                 before_failure = {key: post["id"] for key, post in inventory(client).items()}
@@ -384,6 +389,86 @@ def acceptance(root, log):
         admin.request("POST", "/users/logout", {})
 
 
+def _diagnostic_value(value, secrets):
+    sensitive = {"password", "token", "accesstoken", "refreshtoken", "authtoken",
+                 "clientsecret", "authorization"}
+    if isinstance(value, dict):
+        return {key: "[REDACTED]" if key.lower().replace("_", "") in sensitive
+                else _diagnostic_value(item, secrets) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_diagnostic_value(item, secrets) for item in value]
+    if not isinstance(value, str):
+        return value
+    for secret in secrets:
+        if secret:
+            value = value.replace(secret, "[REDACTED]")
+    value = re.sub(r'(?i)(Bearer\s+)[^\s"\']+', r'\1[REDACTED]', value)
+    return re.sub(r'(?i)("(?:password|token|access_token|refresh_token|authToken|'
+                  r'client_secret|authorization)"\s*:\s*)"[^"]*"',
+                  r'\1"[REDACTED]"', value)
+
+
+def _retain_diagnostic(source, destination, secrets, *, journal=False):
+    if source.is_symlink() or not source.is_file():
+        return {"status": "skipped", "reason": "not_regular"}
+    with source.open("rb") as stream:
+        raw = stream.read(4 * 1024 * 1024 + 1)
+    if len(raw) > 4 * 1024 * 1024:
+        return {"status": "skipped", "reason": "size_limit"}
+    text = raw.decode("utf-8", errors="replace")
+    if journal:
+        value = {"text": text}
+    else:
+        try:
+            value = json.loads(text)
+        except ValueError:
+            value = {"unparsed": text}
+    save_json(destination, _diagnostic_value(value, secrets))
+    return {"status": "retained", "file": destination.name}
+
+
+def preserve_failure(root, output, log, error, secrets):
+    directory = output / "failure"
+    details = {}
+    if isinstance(error, MigrationError):
+        allowed = {"errors", "status", "count", "command", "field", "reason",
+                   "job_id", "exit_code", "returncode", "report"}
+        details = {key: value for key, value in error.details.items() if key in allowed}
+    details = _diagnostic_value(details, secrets)
+    if len(json.dumps(details)) > 8192:
+        details = {"omitted": "size_limit"}
+    failure = {"exception": type(error).__name__, "details": details, "reports": []}
+    if isinstance(error, MigrationError):
+        failure["code"] = _diagnostic_value(str(error.code)[:256], secrets)
+    for index, source in enumerate(sorted(root.glob("state/**/reports/mmctl-*.json"))[:16]):
+        destination = directory / "reports" / (str(index) + "-" + source.name)
+        result = _retain_diagnostic(source, destination, secrets)
+        failure["reports"].append(result)
+    if log.path:
+        failure["run_log"] = _retain_diagnostic(
+            Path(log.path), directory / "run-log.json", secrets, journal=True)
+    save_json(directory / "failure.json", failure)
+
+
+def _run_with_evidence(root, output):
+    secrets = ["Synthetic-native-acceptance-password-2026!"]
+    log = RunLog("native-acceptance")
+    try:
+        with log:
+            result = acceptance(root, log, secrets)
+            save_json(output / "acceptance.json", result)
+            print(json.dumps(result))
+    except BaseException as error:
+        try:
+            preserve_failure(root, output, log, error, secrets)
+        except Exception as diagnostic_error:
+            print("Native diagnostics could not be saved: " +
+                  type(diagnostic_error).__name__, file=sys.stderr)
+        raise
+    finally:
+        secrets.clear()
+
+
 def main():
     os.umask(0o077)
     if os.environ.get("NATIVE_RUN_UID"):
@@ -393,15 +478,8 @@ def main():
         os.setuid(uid)
     output = Path(os.environ.get("NATIVE_REPORT_DIR", "native-artifacts"))
     output.mkdir(parents=True, exist_ok=True)
-    with (
-        RunLog("native-acceptance") as log,
-        tempfile.TemporaryDirectory(
-            dir=os.environ.get("NATIVE_SHARED_DIR")
-        ) as temporary,
-    ):
-        result = acceptance(Path(temporary), log)
-        (output / "acceptance.json").write_text(json.dumps(result, indent=2) + "\n")
-        print(json.dumps(result))
+    with tempfile.TemporaryDirectory(dir=os.environ.get("NATIVE_SHARED_DIR")) as temporary:
+        _run_with_evidence(Path(temporary), output)
 
 
 if __name__ == "__main__":
