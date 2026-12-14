@@ -7,11 +7,10 @@ import json
 import re
 import socket
 import time
-from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
-from .migration_common import MigrationError, require, save_json, digest_file
+from .migration_common import MigrationError, require
 
 
 def _unique_error_object(pairs):
@@ -202,66 +201,9 @@ class Mattermost:
             page += 1
 
     def upload(self, path, checkpoint, progress=None, binding=None):
-        path, checkpoint = Path(path), Path(checkpoint)
-        binding = {
-            **(binding or {}),
-            "origin": self.origin,
-            "sha256": digest_file(path),
-            "bytes": path.stat().st_size,
-            "filename": path.name,
-        }
-        state = json.loads(checkpoint.read_text()) if checkpoint.exists() else None
-        if state:
-            require(state.get("binding") == binding, "upload_checkpoint_mismatch")
-            session = self.request("GET", "/uploads/" + state["id"])
-        else:
-            session = self.request(
-                "POST",
-                "/uploads",
-                {
-                    "type": "import",
-                    "filename": path.name,
-                    "file_size": path.stat().st_size,
-                },
-            )
-            save_json(checkpoint, {"id": session["id"], "binding": binding})
-        require(
-            session.get("filename") == path.name
-            and session.get("file_size") == binding["bytes"],
-            "upload_session_mismatch",
-        )
-        require(
-            session.get("user_id") == binding.get("operator_id"),
-            "upload_session_owner_mismatch",
-        )
-        require(
-            type(session.get("file_offset")) is int
-            and 0 <= session["file_offset"] <= session["file_size"],
-            "upload_offset_invalid",
-        )
-        with path.open("rb") as source:
-            while session["file_offset"] < session["file_size"]:
-                source.seek(session["file_offset"])
-                chunk = source.read(8 * 1024 * 1024)
-                require(chunk, "upload_offset_invalid")
-                self.request("POST", "/uploads/" + session["id"], chunk, raw=True)
-                updated = self.request("GET", "/uploads/" + session["id"])
-                require(
-                    updated["file_offset"] == session["file_offset"] + len(chunk),
-                    "upload_did_not_advance",
-                )
-                session = updated
-                if progress:
-                    progress(
-                        {
-                            "stage": "upload",
-                            "message": "Uploading native Mattermost archive",
-                            "completed": session["file_offset"],
-                            "total": session["file_size"],
-                            "status": "running",
-                        }
-                    )
-        return session["id"] + "_" + path.name
+        from .mm_upload import upload
+
+        return upload(self, path, checkpoint, progress, binding)
 
     def binary_digest(self, path, expected_size):
         headers = {"User-Agent": "glide-slack-cli/0.2.0"}
