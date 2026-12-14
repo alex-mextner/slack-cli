@@ -17,6 +17,7 @@ import time
 from .importer import import_archive
 from .migration_common import require, private_directory, save_json
 from .mm_api import Mattermost
+from .mmctl import ensure_mmctl
 from .operator_auth import declared_owner, declared_origin, owner_session, borrowed_session
 
 SERVICE = "chatapp.service"
@@ -283,7 +284,7 @@ def _preflight(
 
 
 def _execute_server(
-    archive, team, upstream, client, progress, identity_map, state_dir, allow_missing
+    archive, team, upstream, client, progress, identity_map, state_dir, allow_missing, target_version
 ):
     source = Path(archive).resolve(strict=True)
     require(
@@ -305,6 +306,7 @@ def _execute_server(
             account,
             allow_missing,
             access_token=client.token,
+            target_version=target_version,
         )
 
 
@@ -348,7 +350,14 @@ def server_import(
             identity_map,
             state_dir,
             allow_missing_attachments,
+            preview["target_version"],
         )
+
+
+def _native_client(workspace, account, version, progress):
+    # Resolve and verify the official static client before public-service downtime.
+    with _as_user(account):
+        return ensure_mmctl(version, cache=workspace / "native-client", progress=progress)
 
 
 def _run(
@@ -361,6 +370,7 @@ def _run(
     account,
     allow_missing_attachments,
     access_token=None,
+    target_version=None,
 ):
     workspace = Path(tempfile.mkdtemp(prefix="run-", dir=base))
     os.chown(workspace, account.pw_uid, account.pw_gid)
@@ -375,6 +385,7 @@ def _run(
     if isinstance(mapping, (str, Path)):
         mapping = json.loads(Path(mapping).read_text())
     try:
+        native_client = _native_client(workspace, account, target_version, progress)
         with _signal_cleanup(), _maintenance(progress) as backup:
             with _server(
                 upstream, json.loads(original), workspace, account
@@ -386,7 +397,7 @@ def _run(
                         access_token,
                         team=team,
                         local_socket=local_socket,
-                        mmctl_binary=upstream / "bin/mmctl",
+                        mmctl_binary=native_client,
                         execute=True,
                         progress=progress,
                         identity_map=mapping,

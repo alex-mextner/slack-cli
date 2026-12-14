@@ -268,6 +268,9 @@ def _execute(session, me, run, binding, binary, allow_missing):
         me["username"],
         client.native_socket,
         run / "reports",
+        validation_client=client,
+        identities=session.users,
+        server_version=session.config.get("Version"),
     )
     path = run / "mattermost-import.zip"
     if path.exists():
@@ -304,7 +307,10 @@ def _execute(session, me, run, binding, binary, allow_missing):
     job = _native_job(
         client, native, bundle, run, session.progress, binding, before_submit
     )
-    return {"job": {"id": job["id"], "status": job["status"]}, "bundle": bundle}
+    result = {"job": {"id": job["id"], "status": job["status"]}, "bundle": bundle}
+    if native.validation_receipt is not None:
+        result["native_validation"] = native.validation_receipt
+    return result
 
 
 def _native_job(client, native, bundle, run, progress, binding, before_submit):

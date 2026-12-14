@@ -122,6 +122,7 @@ class ServerImportFailures(unittest.TestCase):
         with self.patch_services(), patch.object(maintenance, "CONFIG", self.config), \
              patch.object(maintenance.os, "chown"), \
              patch.object(maintenance, "_as_user", return_value=nullcontext()), \
+             patch.object(maintenance, "_native_client", return_value=self.root / "pinned-mmctl"), \
              server, import_call:
             with self.assertRaises(type(error)):
                 maintenance._run(self.archive, "glide-vc", None, None, self.root,
@@ -130,6 +131,16 @@ class ServerImportFailures(unittest.TestCase):
         self.assertFalse(any(self.base.glob("run-*/source.zip")))
         if child_start:
             self.assertFalse(any(self.base.glob("run-*/config.json")))
+
+    def test_native_client_install_failure_precedes_all_service_actions(self):
+        with self.patch_services(), patch.object(maintenance, "CONFIG", self.config), \
+             patch.object(maintenance.os, "chown"), \
+             patch.object(maintenance, "_native_client", side_effect=OSError("client unavailable")):
+            with self.assertRaisesRegex(OSError, "client unavailable"):
+                maintenance._run(self.archive, "glide-vc", None, None, self.root,
+                                 self.base, self.account, False, target_version="12.1.1")
+        self.assertEqual(self.services.calls, [])
+        self.assertFalse(any(self.base.glob("run-*/source.zip")))
 
     def test_child_start_failure_restores_managed_service(self):
         self.run_error(OSError("synthetic child startup failure"), child_start=True)

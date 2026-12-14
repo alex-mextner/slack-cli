@@ -130,34 +130,34 @@ class WizardNoticeTests(unittest.TestCase):
                       '.match(/Fixture poll (\\d+)/)[1]) >= ' + str(target_poll))
         self.browser("wait", "--fn", expression)
         feedback = self.browser("get", "text", "#flash")
-        self.assertIn("Приложение сохранено.", feedback)
-        self.assertIn("недоступно файлов: 1", self.browser("get", "text", "#archive-warning"))
-        self.assertIn("изменения", self.browser("get", "text", "#preview-warning"))
+        self.assertIn("Application saved.", feedback)
+        self.assertIn("Files unavailable in Slack: 1", self.browser("get", "text", "#archive-warning"))
+        self.assertIn("Changes", self.browser("get", "text", "#preview-warning"))
         self.assertEqual(self.browser("get", "text", "#login-error"), "Synthetic previous login failure")
 
 
     def test_terminal_states_do_not_replay_stale_active_progress(self):
         cases = [
-            ("preview", "preview", "Перенос готов к проверке"),
-            ("completed", "exported", "Архив готов"),
-            ("completed", "imported", "Импорт завершён"),
-            ("completed_with_exceptions", "exported", "Архив готов с исключениями"),
-            ("completed_with_exceptions", "imported", "Импорт завершён с исключениями"),
-            ("error", "history", "Операция остановлена"),
-            ("cancelled", "history", "Операция приостановлена"),
-            ("interrupted", "history", "Операция прервана"),
-            ("transferred", "handoff_complete", "Архив передан оператору"),
+            ("preview", "preview", "Migration ready for review"),
+            ("completed", "exported", "Archive ready"),
+            ("completed", "imported", "Import complete"),
+            ("completed_with_exceptions", "exported", "Archive ready with exceptions"),
+            ("completed_with_exceptions", "imported", "Import complete with exceptions"),
+            ("error", "history", "Operation stopped"),
+            ("cancelled", "history", "Operation paused"),
+            ("interrupted", "history", "Operation interrupted"),
+            ("transferred", "handoff_complete", "Archive sent to operator"),
         ]
         for status, stage, label in cases:
             with self.subTest(status=status, stage=stage):
                 self.change_job(status, stage)
                 self.assertEqual(self.browser("get", "text", "#progress-label"), label)
                 detail = self.browser("get", "text", "#progress-detail")
-                self.assertNotIn("продолжится сама", detail)
+                self.assertNotIn("will resume automatically", detail)
                 self.assertNotIn("stale active message", detail)
         self.change_job("running", "history")
-        self.assertIn("продолжится сама", self.browser("get", "text", "#progress-detail"))
-        self.assertEqual(self.browser("get", "text", "#progress-label"), "Ожидаем разрешённую частоту Slack")
+        self.assertIn("will resume automatically", self.browser("get", "text", "#progress-detail"))
+        self.assertEqual(self.browser("get", "text", "#progress-label"), "Waiting for Slack rate limits")
 
     def change_job(self, status, stage):
         with self.fixture.changed:

@@ -16,7 +16,7 @@ The initial bootstrap needs an internet connection to GitHub/Astral and PyPI. Sl
 
 ## Connect accounts
 
-Use **Войти в Slack** and **Войти в Mattermost**. The browser opens each service's own authorization page and returns to the local migration window. The application never asks the user to extract a browser cookie, paste an access token, or copy a client secret.
+Use **Sign in to Slack** and **Sign in to Mattermost**. The browser opens each service's own authorization page and returns to the local migration window. The application never asks the user to extract a browser cookie, paste an access token, or copy a client secret.
 
 The team's public OAuth application IDs are discovered from:
 
@@ -24,15 +24,15 @@ The team's public OAuth application IDs are discovered from:
 https://chat.glide.vc/.well-known/glide-slack-cli.json
 ```
 
-Use **Получить настройки команды** to refresh them without reinstalling. Local explicit configuration remains authoritative. If one application has not yet been registered, the interface says so and shows the administrator's one-time setup helper. A real application registration and real provider consent must exist before its login button is ready; the utility does not manufacture an authorization.
+Use **Refresh team settings** to refresh them without reinstalling. Local explicit configuration remains authoritative. If one application has not yet been registered, the interface says so and shows the administrator's one-time setup helper. A real application registration and real provider consent must exist before its login button is ready; the utility does not manufacture an authorization.
 
 For another organization, an operator can supply public application IDs through `slack-cli configure` or the setup panel. The shipped Slack manifest enables user-only PKCE, loopback callbacks, and read permissions for history and files. Mattermost uses a public PKCE application. These applications are registered once for the team; each person then authorizes their own account.
 
 ## Export and import
 
-The default export is **Мои личные переписки**. **Вся доступная история** includes channels and conversations visible to the signed-in Slack account. Attachments, threads, reactions, authors, and timestamps are included where Slack makes them available.
+The default export is **My direct messages**. **All accessible history** includes channels and conversations visible to the signed-in Slack account. Attachments, threads, reactions, authors, and timestamps are included where Slack makes them available.
 
-Choose **Подготовить перенос** to export and inspect the Mattermost plan. An administrator can confirm native import after reviewing the destination, account mapping, and any unavailable files. The matching mmctl version is installed automatically when the native import needs it.
+Choose **Prepare migration** to export and inspect the Mattermost plan. An administrator can confirm native import after reviewing the destination, account mapping, and any unavailable files. The matching mmctl version is installed automatically when the native import needs it.
 
 An ordinary Mattermost member receives an operator handoff instead of an administrator action. The archive remains private on the local computer until it is transferred through an authorized route. On the managed server, the existing operator runs:
 
@@ -44,7 +44,7 @@ That command previews the import. After reviewing it, the operator runs the same
 
 ## Send an archive through existing SSH access
 
-The wizard can transfer a selected completed ZIP through an existing SSH account or configured host alias. Expand **Передать готовый архив по существующему SSH-доступу**, enter the host, existing account, port, and private server directory, then select **Передать выбранный архив**. No server or user is preset for the recipient.
+The wizard can transfer a selected completed ZIP through an existing SSH account or configured host alias. Expand **Transfer an archive through existing SSH access**, enter the host, existing account, port, and private server directory, then select **Transfer selected archive**. No server or user is preset for the recipient.
 
 The same operation is available from the CLI:
 
@@ -66,7 +66,7 @@ Opening the application again safely reopens its existing local window. The util
 
 ## Resume and fresh snapshots
 
-**Продолжить** resumes an unfinished export with the same source account, destination file, and cutoff. **Новая выгрузка** chooses a new unique filename and takes a new snapshot. A completed archive is never silently reused as a new export.
+**Resume** resumes an unfinished export with the same source account, destination file, and cutoff. **New export** chooses a new unique filename and takes a new snapshot. A completed archive is never silently reused as a new export.
 
 The wizard and CLI display counts, exceptions, and private log paths. Completed-with-exceptions is distinct from complete. Archives and credentials are not written into the source repository.
 

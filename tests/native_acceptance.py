@@ -104,6 +104,7 @@ def conversations():
             "type": "Group Direct Message",
             "members": ["UOWNER", "UMEMBER", "UHISTORY"],
         },
+        {"id": "DSELF", "type": "Direct Message", "user_id": "UMEMBER", "members": ["UMEMBER"]},
     ]
 
 
@@ -152,6 +153,8 @@ def messages(delta=False):
     for row in rows:
         if row["channel_id"] == "DDIRECT":
             row["user_id"] = "UHISTORY" if row.get("is_thread_reply") else "UMEMBER"
+        elif row["channel_id"] == "DSELF":
+            row["user_id"] = "UMEMBER"
     if delta:
         rows[0]["text"] += " edited with :slack_test_alias:"
         rows.append(
@@ -249,6 +252,17 @@ def inventory(client):
     return posts
 
 
+def verify_self_direct(client, member, posts, bundle):
+    own = [post for key, post in posts.items() if key[0] == "DSELF"]
+    assert len(own) == 2 and all(post["user_id"] == member["id"] for post in own)
+    channel_ids = {post["channel_id"] for post in own}
+    assert len(channel_ids) == 1
+    assert {row["user_id"] for row in client.members(next(iter(channel_ids)))} == {member["id"]}
+    with zipfile.ZipFile(bundle) as archive:
+        rows = [json.loads(line) for line in archive.read("import.jsonl").splitlines()]
+    assert any(row.get("direct_channel", {}).get("members") == ["member", "member"] for row in rows)
+
+
 def acceptance_with_client(root, log, client, owner, member):
     token = client.token
     binary = ensure_mmctl("12.1.1", cache=root / "native-client", progress=log.progress)
@@ -275,10 +289,13 @@ def acceptance_with_client(root, log, client, owner, member):
         progress=log.progress,
     )
     assert first["status"] == "complete", first
-    assert first["verification"]["attachment_references"] == 4
-    assert first["verification"]["reaction_actors"] == 4
+    assert first["verification"]["attachment_references"] == 5
+    assert first["verification"]["reaction_actors"] == 5
+    assert first["native_validation"]["status"] == "verified_existing_references"
+    assert first["native_validation"]["compatibility"]["matched_errors"] > 0
     before = inventory(client)
-    assert len(before) == 9
+    assert len(before) == 11
+    verify_self_direct(client, member, before, first["bundle"]["path"])
     again = import_archive(
         source,
         ORIGIN,
@@ -305,7 +322,7 @@ def acceptance_with_client(root, log, client, owner, member):
         progress=log.progress,
     )
     after = inventory(client)
-    assert len(after) == 10 and third["verified_messages"] == 10
+    assert len(after) == 12 and third["verified_messages"] == 12
     assert all(after[key]["id"] == post["id"] for key, post in before.items())
     historical = next(
         user for user in client.users() if user["email"] == "history@example.test"
@@ -345,6 +362,7 @@ def acceptance_with_client(root, log, client, owner, member):
         "local_native_bypass": bool(os.environ.get("NATIVE_MM_SOCKET")),
         "administrator_reads_nonmember_direct_history": True,
         "source_edit_same_post_id": True,
+        "self_direct_messages": 2,
         "passwords_and_file_ids_preserved": True,
         "join_messages": 0,
         "first": first["verification"],

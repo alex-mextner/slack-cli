@@ -97,7 +97,7 @@ jobs:
           retention-days: 14
           if-no-files-found: error
   portable-macos:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -114,11 +114,12 @@ jobs:
           --archive "$RUNNER_TEMP/portable-release/"*.tar.gz
           --evidence "$RUNNER_TEMP/portable-evidence"
           --expected-commit "$GITHUB_SHA"
+          --expected-platform darwin_amd64
       - name: Preserve portable evidence and the tested bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: portable-macos-${{ github.sha }}
+          name: portable-macos-intel-${{ github.sha }}
           path: |
             ${{ runner.temp }}/portable-release/
             ${{ runner.temp }}/portable-evidence/

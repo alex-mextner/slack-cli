@@ -13,21 +13,21 @@ let polling = false;
 let acceptedArchive = null;
 let renderedIdentityDigest = null;
 const stages = {
-  starting:"Начинаем", inventory:"Ищем доступные переписки", members:"Проверяем участников",
-  history:"Выгружаем сообщения", threads:"Сохраняем ответы в ветках", reactions:"Сохраняем реакции",
-  users:"Сопоставляем авторов", attachments:"Скачиваем вложения", emoji:"Сохраняем эмодзи",
-  packaging:"Собираем архив", waiting:"Ожидаем разрешённую частоту Slack",
-  complete:"Архив готов", exported:"Архив готов", preview:"Проверяем перенос",
-  importing:"Импортируем в Mattermost", imported:"Импорт завершён",
-  handoff_connect:"Подключаемся к выбранному серверу",handoff:"Передаём приватный архив",handoff_verify:"Проверяем полученный файл",handoff_complete:"Архив передан оператору",
-  mmctl:"Устанавливаем mmctl", upload:"Загружаем архив", import:"Импортируем историю",
+  starting:"Starting", inventory:"Finding available conversations", members:"Checking members",
+  history:"Exporting messages", threads:"Saving thread replies", reactions:"Saving reactions",
+  users:"Matching authors", attachments:"Downloading attachments", emoji:"Saving emoji",
+  packaging:"Packaging archive", waiting:"Waiting for Slack rate limits",
+  complete:"Archive ready", exported:"Archive ready", preview:"Checking migration",
+  importing:"Importing into Mattermost", imported:"Import complete",
+  handoff_connect:"Connecting to the selected server",handoff:"Transferring private archive",handoff_verify:"Verifying received file",handoff_complete:"Archive sent to operator",
+  mmctl:"Installing mmctl", upload:"Uploading archive", import:"Importing history",
 };
-const statuses = {idle:"Готов к работе",running:"В работе",preview:"Готов к проверке",
-  completed:"Готово",completed_with_exceptions:"Есть исключения",error:"Нужна помощь",
-  cancelled:"Приостановлено",interrupted:"Можно продолжить",transferred:"Передано оператору"};
+const statuses = {idle:"Ready",running:"Running",preview:"Ready for review",
+  completed:"Complete",completed_with_exceptions:"Exceptions reported",error:"Needs attention",
+  cancelled:"Paused",interrupted:"Ready to resume",transferred:"Sent to operator"};
 
 async function api(path, data) {
-  if (!secret) throw new Error("Откройте мастер командой slack-cli: ссылка создаётся для этого запуска.");
+  if (!secret) throw new Error("Open the setup window with slack-cli to get a link for this session.");
   const options = {headers:{"Authorization":"Bearer "+secret},cache:"no-store"};
   if (data !== undefined) {
     options.method = "POST";
@@ -36,7 +36,7 @@ async function api(path, data) {
   }
   const response = await fetch(path, options);
   const value = await response.json();
-  if (!response.ok) throw new Error(value.error || "Не удалось выполнить действие.");
+  if (!response.ok) throw new Error(value.error || "Could not complete the action.");
   return value;
 }
 function showFlash(message, error=false) {
@@ -62,7 +62,7 @@ function fields(strict=false) {
   };
   if (raw) {
     try {const mapping=JSON.parse(raw);if(!mapping||Array.isArray(mapping)||typeof mapping!=="object") throw new Error("object required");result.identity_map=mapping;}
-    catch (_) {if(strict) throw new Error("Проверьте JSON сопоставлений пользователей. Нужен объект Slack ID → имя Mattermost.");}
+    catch (_) {if(strict) throw new Error("Check the user mapping JSON. Use an object mapping Slack IDs to Mattermost usernames.");}
   }
   return result;
 }
@@ -85,8 +85,8 @@ function profile(provider) {
 }
 function accountDescription(provider, connected, ready) {
   if (connected) return (connected.username || connected.user_id)+" · "+(connected.workspace_name || connected.origin);
-  if (!ready) return "Нужна настройка приложения";
-  return provider==="slack" ? "Выберите свой аккаунт" : "chat.glide.vc";
+  if (!ready) return "App setup required";
+  return provider==="slack" ? "Choose your account" : "chat.glide.vc";
 }
 function renderProvider(provider, busy) {
   const connected=profile(provider);
@@ -95,8 +95,8 @@ function renderProvider(provider, busy) {
   status.textContent=accountDescription(provider,connected,ready);
   status.closest(".account").classList.toggle("connected",!!connected);
   const button=$(provider+"-connect");
-  const label=provider==="slack" ? "Войти в Slack ↗" : "Войти в Mattermost ↗";
-  button.textContent=connected ? "Сменить аккаунт ↗" : label;
+  const label=provider==="slack" ? "Sign in to Slack ↗" : "Sign in to Mattermost ↗";
+  button.textContent=connected ? "Switch account ↗" : label;
   button.disabled=!ready || busy;
 }
 function renderAccounts() {
@@ -125,18 +125,18 @@ function metric(value,label) {
   const node=document.createElement("div");
   node.className="metric";
   const number=document.createElement("strong");
-  number.textContent=Number(value||0).toLocaleString("ru-RU");
+  number.textContent=Number(value||0).toLocaleString("en-US");
   const text=document.createElement("span");text.textContent=label;
   node.append(number,text);return node;
 }
 function renderSummary(summary) {
   $("summary").hidden=!summary;
   const unavailable=summary?.unavailable||0;
-  renderNotice("archive-warning", unavailable ? "В исходном Slack недоступно файлов: "+unavailable+
-    ". Эти исключения сохраняются в отчёте; недоступные файлы не считаются перенесёнными." : "");
+  renderNotice("archive-warning", unavailable ? "Files unavailable in Slack: "+unavailable+
+    ". These exceptions remain in the report; unavailable files are not counted as transferred." : "");
   if (!summary) return;
-  $("summary").replaceChildren(metric(summary.messages,"сообщений"),metric(summary.conversations,"переписок"),
-    metric(summary.downloaded,"файлов в архиве"),metric(summary.replies,"ответов в ветках"));
+  $("summary").replaceChildren(metric(summary.messages,"messages"),metric(summary.conversations,"conversations"),
+    metric(summary.downloaded,"files in archive"),metric(summary.replies,"thread replies"));
 }
 function identityRow([id,user]) {
   const row=document.createElement("tr");
@@ -165,26 +165,26 @@ function renderOperator(job, result) {
   const sourceUpdates=result.source_updates||result.deferred_updates||0;
   const needed=!!result.requires_operator||sourceUpdates>0||!!result.server_command;
   $("operator-panel").hidden=!needed;
-  $("operator-heading").textContent=transferred?"Архив передан и проверен":"Архив готов для оператора сервера";
+  $("operator-heading").textContent=transferred?"Archive transferred and verified":"Archive ready for the server operator";
   $("operator-description").textContent=transferred?
-    "Выбранный SSH-аккаунт получил приватный архив. Размер и SHA256 совпадают; серверный импорт ещё не запускался.":
-    "Исторический импорт или обновление существующей истории требует оператора сервера. Вы можете передать архив через настроенный SSH-доступ в дополнительных настройках выше.";
+    "The selected SSH account received the private archive. Its size and SHA256 match; server import has not started.":
+    "Importing or updating historical messages requires a server operator. You can transfer the archive through existing SSH access in the settings above.";
   $("operator-command").textContent=result.server_command||"";
 }
 function renderFallbacks(result, preview) {
   const groups=result.private_group_fallbacks||[];
   $("private-group-note").hidden=!preview||groups.length===0;
-  $("private-group-count").textContent="Групповых переписок с более чем 8 участниками: "+groups.length+
-    ". Они сохранятся как приватные каналы с теми же участниками.";
+  $("private-group-count").textContent="Group conversations with more than 8 members: "+groups.length+
+    ". They will be preserved as private channels with the same members.";
   $("private-group-list").replaceChildren(...groups.map(group=>{
     const row=document.createElement("li");
-    row.textContent=group.channel_name+" · "+group.members+" участников";
+    row.textContent=group.channel_name+" · "+group.members+" members";
     return row;
   }));
   const updates=result.source_updates||result.deferred_updates||0;
   $("source-update-note").hidden=!updates;
-  $("source-update-note").textContent="Изменённых ранее импортированных сообщений: "+updates+
-    ". Для применения этих изменений нужен серверный оператор; обычный импорт сохранит их в отчёте как отложенные.";
+  $("source-update-note").textContent="Previously imported messages with changes: "+updates+
+    ". A server operator must apply these updates; regular import reports them as deferred.";
 }
 function renderPreview(job) {
   const result=operatorResult(job);
@@ -198,11 +198,11 @@ function renderPreview(job) {
   renderOperator(job,result);
   renderFallbacks(result,preview);
   $("missing-files-choice").hidden=!preview||operator||!missing;
-  $("review-accounts").textContent="Новых архивных профилей (с отключённым входом): "+(result.new_disabled_accounts||[]).length+
-    ". Уже импортировано сообщений: "+(result.existing_messages||0)+".";
+  $("review-accounts").textContent="New archive profiles (sign-in disabled): "+(result.new_disabled_accounts||[]).length+
+    ". Messages already imported: "+(result.existing_messages||0)+".";
   renderIdentityReview(result,preview);
-  renderNotice("preview-warning", conflicts&&preview ? "Найдены изменения в уже импортированных сообщениях: "+conflicts+
-    ". Требуется проверка оператора перед продолжением." : "");
+  renderNotice("preview-warning", conflicts&&preview ? "Changes found in previously imported messages: "+conflicts+
+    ". An operator must review them before continuing." : "");
   acceptArchive(job);
 }
 function renderProgressBar(event, active) {
@@ -217,12 +217,12 @@ function renderProgressBar(event, active) {
     bar.max=1;bar.value=1;$("progress-count").textContent="";return;
   }
   bar.removeAttribute("value");
-  $("progress-count").textContent=event.messages?event.messages+" сообщений":"";
+  $("progress-count").textContent=event.messages?event.messages+" messages":"";
 }
 function renderJobActions(job) {
   const active=job.status==="running";
   $("cancel").hidden=!job.cancellable || !active;
-  $("cancel").textContent=job.kind==="handoff"?"Приостановить передачу":"Приостановить выгрузку";
+  $("cancel").textContent=job.kind==="handoff"?"Pause transfer":"Pause export";
   const resumable=["error","cancelled","interrupted"].includes(job.status);
   $("resume").hidden=!job.can_resume || !resumable;
   $("new-export").hidden=!["completed","completed_with_exceptions","error","cancelled","interrupted","transferred"].includes(job.status);
@@ -239,40 +239,40 @@ function eventRow(item) {
 function renderJobDetails(job) {
   $("job-error").hidden=!job.error;
   $("job-error").textContent=job.error||"";
-  $("review-target").textContent=latest.parameters.server_url+" · команда "+latest.parameters.team;
+  $("review-target").textContent=latest.parameters.server_url+" · team "+latest.parameters.team;
   renderSummary(job.summary);
   $("archive-location").hidden=!job.archive;
-  $("archive-location").textContent=job.archive?"Архив: "+job.archive:"";
-  $("log-path").textContent=job.log_path?"Локальный журнал: "+job.log_path:"";
+  $("archive-location").textContent=job.archive?"Archive: "+job.archive:"";
+  $("log-path").textContent=job.log_path?"Local log: "+job.log_path:"";
   const receipt=job.result||job.error_details;
   $("receipt").textContent=receipt?JSON.stringify(receipt,null,2):"";
   $("events").replaceChildren(...(job.events||[]).slice(-15).map(eventRow));
 }
 function completedProgress(job) {
   const exported=job.stage==="exported" || job.kind==="export";
-  const label=exported?"Архив готов":"Импорт завершён";
+  const label=exported?"Archive ready":"Import complete";
   if (job.status==="completed_with_exceptions") {
-    return [label+" с исключениями","Проверьте исключения и список недоступных данных в отчёте ниже."];
+    return [label+" with exceptions","Review the exceptions and unavailable data in the report below."];
   }
-  return [label,exported?"Выгрузка завершена. Архив можно передать оператору или импортировать в Mattermost.":
-    "Перенос завершён. Итоговый отчёт находится ниже."];
+  return [label,exported?"Export complete. You can send the archive to an operator or import it into Mattermost.":
+    "Migration complete. The final report is below."];
 }
 function jobProgressText(job,event) {
   if (job.status==="running") {
     const retry=event.retry_in_seconds||event.wait_seconds;
-    const detail=event.message||"Можно оставить это окно открытым. Прогресс сохраняется автоматически.";
-    return [stages[event.stage||job.stage]||"Обрабатываем историю",
-      retry?"Slack попросил подождать "+retry+" сек. Выгрузка продолжится сама.":detail];
+    const detail=event.message||"You can leave this window open. Progress is saved automatically.";
+    return [stages[event.stage||job.stage]||"Processing history",
+      retry?"Slack requested a wait of "+retry+" seconds. Export will resume automatically.":detail];
   }
   if (["completed","completed_with_exceptions"].includes(job.status)) return completedProgress(job);
   const terminal={
-    preview:["Перенос готов к проверке","Проверьте сводку и доступные действия ниже."],
-    error:["Операция остановлена","Проверьте ошибку ниже и выберите дальнейшее действие."],
-    cancelled:["Операция приостановлена","Сохранённое состояние и доступные действия находятся ниже."],
-    interrupted:["Операция прервана","Проверьте сохранённое состояние и выберите дальнейшее действие."],
-    transferred:["Архив передан оператору","Передача завершена. Путь на сервере и команды для импорта указаны ниже."],
+    preview:["Migration ready for review","Review the summary and available actions below."],
+    error:["Operation stopped","Review the error below and choose the next action."],
+    cancelled:["Operation paused","Saved progress and available actions are below."],
+    interrupted:["Operation interrupted","Review the saved progress and choose the next action."],
+    transferred:["Archive sent to operator","Transfer complete. The server path and import commands are below."],
   };
-  return terminal[job.status]||[statuses[job.status]||"Статус операции","Проверьте состояние операции ниже."];
+  return terminal[job.status]||[statuses[job.status]||"Operation status","Review the operation status below."];
 }
 function renderJob() {
   const job=latest.job;
@@ -301,7 +301,7 @@ async function refresh() {
     renderNotice("login-error", latest.login_error||"");
   } catch (error) {
     $("connection-error").hidden=false;
-    $("connection-error").textContent=error.message+" Если программа закрыта, запустите slack-cli снова.";
+    $("connection-error").textContent=error.message+" If the application is closed, start slack-cli again.";
   } finally {polling=false;}
 }
 async function connect(provider) {
@@ -317,7 +317,7 @@ async function configure(provider) {
     const values=fields();
     await api("/api/configure",{provider,client_id:$(provider==="slack"?"slack-client-id":"mm-client-id").value.trim(),
       origin:values.server_url,workspace:values.workspace});
-    showFlash("Приложение сохранено. Теперь можно войти через кнопку "+(provider==="slack"?"Slack":"Mattermost")+".");
+    showFlash("Application saved. You can now sign in with "+(provider==="slack"?"Slack":"Mattermost")+".");
     await refresh();
   } catch (error) {showFlash(error.message,true);}
 }
@@ -331,14 +331,14 @@ async function start(kind) {
 $("slack-connect").addEventListener("click",()=>connect("slack"));
 $("mattermost-connect").addEventListener("click",()=>connect("mattermost"));
 $("discover-apps").addEventListener("click",async()=>{
-  try {const result=await api("/api/discover",{});setupLoaded=false;showFlash(result.status==="updated"?"Настройки команды обновлены.":"Общие настройки ещё недоступны. Администратор может завершить регистрацию ниже.",result.status!=="updated");await refresh();}
+  try {const result=await api("/api/discover",{});setupLoaded=false;showFlash(result.status==="updated"?"Team settings updated.":"Shared settings are not available yet. An administrator can complete registration below.",result.status!=="updated");await refresh();}
   catch(error){showFlash(error.message,true);}
 });
 $("slack-configure").addEventListener("click",()=>configure("slack"));
 $("mm-configure").addEventListener("click",()=>configure("mattermost"));
 $("copy-mm-config").addEventListener("click",async()=>{
-  try {await navigator.clipboard.writeText($("mm-registration").textContent);showFlash("Настройки скопированы.");}
-  catch (_) {showFlash("Выделите и скопируйте настройки из поля выше.",true);}
+  try {await navigator.clipboard.writeText($("mm-registration").textContent);showFlash("Settings copied.");}
+  catch (_) {showFlash("Select and copy the settings from the field above.",true);}
 });
 $("setup-panel").addEventListener("toggle",()=>{if($("setup-panel").open&&!setupLoaded&&latest) loadSetup().catch(error=>showFlash(error.message,true));});
 $("export").addEventListener("click",()=>start("export"));
@@ -348,7 +348,7 @@ $("execute-import").addEventListener("click",()=>start("import"));
 $("resume").addEventListener("click",()=>{applyFields(latest.parameters);start(latest.job.kind||"export");});
 $("cancel").addEventListener("click",async()=>{try{await api("/api/cancel",{});await refresh();}catch(error){showFlash(error.message,true);}});
 $("new-export").addEventListener("click",async()=>{
-  try {const value=await api("/api/new-export",{});applyFields(value.parameters);rememberFields();$("history-heading").scrollIntoView({behavior:"smooth",block:"start"});showFlash("Выберите историю и начните новую выгрузку.");}
+  try {const value=await api("/api/new-export",{});applyFields(value.parameters);rememberFields();$("history-heading").scrollIntoView({behavior:"smooth",block:"start"});showFlash("Choose the history and start a new export.");}
   catch(error){showFlash(error.message,true);}
 });
 for (const node of document.querySelectorAll("input,textarea")) node.addEventListener("change",()=>{

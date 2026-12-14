@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,100 +10,100 @@
 </head>
 <body>
   <main class="shell">
-    <header class="topbar"><span class="brand"><span class="brandmark" aria-hidden="true">g</span> glide</span><span class="local-badge">На вашем компьютере</span></header>
+    <header class="topbar"><span class="brand"><span class="brandmark" aria-hidden="true">g</span> glide</span><span class="local-badge">On your computer</span></header>
     <section class="intro">
-      <p class="eyebrow">ПЕРЕНОС ИСТОРИИ</p>
-      <h1>Перенос истории<br><span>из Slack в Mattermost</span></h1>
-      <p class="lead">Сообщения, ветки, реакции и вложения — в одном архиве. <br>Подключите аккаунты, выгрузите историю и проверьте перенос.</p>
+      <p class="eyebrow">HISTORY MIGRATION</p>
+      <h1>Move your history <br><span>from Slack to Mattermost</span></h1>
+      <p class="lead">Messages, threads, reactions, and attachments in one archive. <br>Connect your accounts, export your history, and review the migration.</p>
     </section>
     <div id="connection-error" class="notice error" role="alert" hidden></div>
     <div id="flash" class="notice" role="status" hidden></div>
     <section class="card" aria-labelledby="accounts-heading">
-      <div class="section-heading"><span class="step">1</span><h2 id="accounts-heading">Подключите аккаунты</h2></div>
+      <div class="section-heading"><span class="step">1</span><h2 id="accounts-heading">Connect your accounts</h2></div>
       <div class="accounts">
         <article class="account">
           <div class="service-icon slack-icon" aria-hidden="true">S</div>
-          <div class="account-copy"><h3>Slack</h3><p id="slack-status">Проверяем подключение…</p></div>
-          <button id="slack-connect" class="button secondary" type="button">Войти в Slack <span aria-hidden="true">↗</span></button>
+          <div class="account-copy"><h3>Slack</h3><p id="slack-status">Checking connection…</p></div>
+          <button id="slack-connect" class="button secondary" type="button">Sign in to Slack <span aria-hidden="true">↗</span></button>
         </article>
         <article class="account">
           <div class="service-icon mm-icon" aria-hidden="true">M</div>
           <div class="account-copy"><h3>Mattermost</h3><p id="mattermost-status">chat.glide.vc</p></div>
-          <button id="mattermost-connect" class="button secondary" type="button">Войти в Mattermost <span aria-hidden="true">↗</span></button>
+          <button id="mattermost-connect" class="button secondary" type="button">Sign in to Mattermost <span aria-hidden="true">↗</span></button>
         </article>
       </div>
       <div id="login-error" class="notice error" role="status" hidden></div>
-      <p class="hint">Вход откроется на странице выбранного сервиса. После разрешения доступа вы вернётесь сюда.</p>
+      <p class="hint">Sign-in opens on the selected service. After granting access, you will return here.</p>
       <details id="setup-panel" class="setup-panel">
-        <summary>Одноразовая настройка приложений для команды</summary>
-        <p>Администратор регистрирует приложения один раз. Затем каждому участнику достаточно кнопки входа. Сохраняются только публичные Client ID.</p>
-        <button id="discover-apps" class="button secondary" type="button">Получить настройки команды</button>
+        <summary>One-time application setup for your team</summary>
+        <p>An administrator registers the applications once. Each member can then use the sign-in buttons. Only public client IDs are saved here.</p>
+        <button id="discover-apps" class="button secondary" type="button">Refresh team settings</button>
         <div class="setup-grid">
-          <section><h3>Slack</h3><a id="slack-register" class="text-link" target="_blank" rel="noopener noreferrer">Открыть создание с готовыми настройками ↗</a>
-            <p class="hint">Выберите рабочее пространство, создайте приложение и скопируйте Client ID из Basic Information. Все разрешения, PKCE и адрес возврата уже заполнены.</p>
-            <label>Публичный Client ID<input id="slack-client-id" autocomplete="off" placeholder="123456789.123456789"></label>
-            <button id="slack-configure" class="button secondary" type="button">Сохранить Slack</button>
+          <section><h3>Slack</h3><a id="slack-register" class="text-link" target="_blank" rel="noopener noreferrer">Open preconfigured app registration ↗</a>
+            <p class="hint">Choose the workspace, create the app, and copy its client ID from Basic Information. Permissions, PKCE, and the callback address are already configured.</p>
+            <label>Public client ID<input id="slack-client-id" autocomplete="off" placeholder="123456789.123456789"></label>
+            <button id="slack-configure" class="button secondary" type="button">Save Slack</button>
           </section>
-          <section><h3>Mattermost</h3><a id="mm-register" class="text-link" target="_blank" rel="noopener noreferrer">Открыть OAuth-приложения ↗</a>
-            <p class="hint">Создайте публичное приложение с PKCE. Если интерфейс версии сервера не показывает Public client, администратор использует штатный API регистрации с этими настройками.</p>
-            <details><summary>Готовые настройки приложения</summary><pre id="mm-registration"></pre><button id="copy-mm-config" class="button subtle" type="button">Скопировать настройки</button></details>
-            <label>Публичный Client ID<input id="mm-client-id" autocomplete="off" placeholder="ID публичного приложения"></label>
-            <button id="mm-configure" class="button secondary" type="button">Сохранить Mattermost</button>
+          <section><h3>Mattermost</h3><a id="mm-register" class="text-link" target="_blank" rel="noopener noreferrer">Open OAuth applications ↗</a>
+            <p class="hint">Create a public app with PKCE. If your server interface has no Public client option, an administrator can use the standard registration API with these settings.</p>
+            <details><summary>Prepared application settings</summary><pre id="mm-registration"></pre><button id="copy-mm-config" class="button subtle" type="button">Copy settings</button></details>
+            <label>Public client ID<input id="mm-client-id" autocomplete="off" placeholder="Public application ID"></label>
+            <button id="mm-configure" class="button secondary" type="button">Save Mattermost</button>
           </section>
         </div>
       </details>
     </section>
     <section class="card" aria-labelledby="history-heading">
-      <div class="section-heading"><span class="step">2</span><h2 id="history-heading">Выберите историю</h2></div>
-      <fieldset class="scope-options"><legend class="sr-only">Что выгрузить</legend>
-        <label class="scope-option"><input type="radio" name="scope" value="dm" checked><span><strong>Мои личные переписки</strong><small>Личные и групповые диалоги, в которых вы участвуете</small></span></label>
-        <label class="scope-option"><input type="radio" name="scope" value="all"><span><strong>Вся доступная история</strong><small>Доступные вашему аккаунту каналы и личные переписки</small></span></label>
+      <div class="section-heading"><span class="step">2</span><h2 id="history-heading">Choose your history</h2></div>
+      <fieldset class="scope-options"><legend class="sr-only">What to export</legend>
+        <label class="scope-option"><input type="radio" name="scope" value="dm" checked><span><strong>My direct messages</strong><small>Direct and group messages you participate in</small></span></label>
+        <label class="scope-option"><input type="radio" name="scope" value="all"><span><strong>All accessible history</strong><small>Channels and direct messages accessible to your account</small></span></label>
       </fieldset>
-      <div class="included"><span>✓ Вложения</span><span>✓ Ответы в ветках</span><span>✓ Авторы и даты</span><span>✓ Реакции</span></div>
-      <details class="advanced"><summary>Архив, сервер и дополнительные настройки</summary>
+      <div class="included"><span>✓ Attachments</span><span>✓ Thread replies</span><span>✓ Authors and dates</span><span>✓ Reactions</span></div>
+      <details class="advanced"><summary>Archive, server, and advanced settings</summary>
         <div class="field-grid">
-          <label class="wide">Сохранить новый архив<input id="output" autocomplete="off" spellcheck="false"></label>
-          <label class="wide">Или использовать готовый архив ZIP<input id="archive" autocomplete="off" spellcheck="false" placeholder="Путь к уже выгруженному архиву — необязательно"></label>
+          <label class="wide">Save a new archive<input id="output" autocomplete="off" spellcheck="false"></label>
+          <label class="wide">Or use an existing ZIP archive<input id="archive" autocomplete="off" spellcheck="false" placeholder="Path to an existing archive — optional"></label>
           <label>Slack Workspace ID<input id="workspace" autocomplete="off" spellcheck="false"></label>
-          <label>Адрес Mattermost<input id="server-url" type="url" autocomplete="url" spellcheck="false"></label>
-          <label>Команда Mattermost<input id="team" autocomplete="off" spellcheck="false"></label>
-          <label class="wide">Сопоставления пользователей — необязательно<textarea id="identity-map" rows="3" spellcheck="false" placeholder='{"U01234567": "mattermost.username"}'></textarea><small>Для неоднозначных совпадений укажите существующие имена пользователей Mattermost.</small></label>
+          <label>Mattermost address<input id="server-url" type="url" autocomplete="url" spellcheck="false"></label>
+          <label>Mattermost team<input id="team" autocomplete="off" spellcheck="false"></label>
+          <label class="wide">User mappings — optional<textarea id="identity-map" rows="3" spellcheck="false" placeholder='{"U01234567": "mattermost.username"}'></textarea><small>Resolve ambiguous matches using existing Mattermost usernames.</small></label>
         </div>
       </details>
-<details class="advanced"><summary>Передать готовый архив по существующему SSH-доступу</summary>
-          <p class="hint">Укажите уже настроенный доступ к серверу. Передача сохраняет приватный ZIP и проверяет его целостность; серверный импорт запускает оператор.</p>
+<details class="advanced"><summary>Transfer an archive through existing SSH access</summary>
+          <p class="hint">Use an existing server connection. Transfer stores a private ZIP and verifies its integrity; an operator runs the server import.</p>
           <div class="field-grid">
-            <label>Сервер или алиас из SSH config<input id="ssh-host" autocomplete="off" placeholder="Существующий SSH-сервер"></label>
-            <label>Пользователь SSH<input id="ssh-user" autocomplete="off" placeholder="Из SSH config, если оставить пустым"></label>
-            <label>Порт SSH<input id="ssh-port" type="number" min="1" max="65535" placeholder="Из SSH config, если оставить пустым"></label>
-            <label class="wide">Приватная папка на сервере<input id="ssh-directory" autocomplete="off" spellcheck="false" placeholder="/absolute/private/archive-drop"></label>
+            <label>Server or SSH config alias<input id="ssh-host" autocomplete="off" placeholder="Existing SSH server"></label>
+            <label>SSH user<input id="ssh-user" autocomplete="off" placeholder="Use SSH config if blank"></label>
+            <label>SSH port<input id="ssh-port" type="number" min="1" max="65535" placeholder="Use SSH config if blank"></label>
+            <label class="wide">Private server directory<input id="ssh-directory" autocomplete="off" spellcheck="false" placeholder="/absolute/private/archive-drop"></label>
           </div>
-          <button id="handoff" class="button secondary" type="button" disabled>Передать выбранный архив</button>
-          <p class="hint">Используются существующие ключи и known_hosts. Пароли и ключи не копируются; права аккаунта Mattermost не меняются.</p>
+          <button id="handoff" class="button secondary" type="button" disabled>Transfer selected archive</button>
+          <p class="hint">Uses existing keys and known_hosts. Passwords and keys are not copied, and Mattermost account permissions stay unchanged.</p>
         </details>
-      <div class="actions"><button id="prepare" class="button primary" type="button">Подготовить перенос <span aria-hidden="true">→</span></button><button id="export" class="button secondary" type="button">Только выгрузить архив</button></div>
-      <p class="hint">Выгрузка продолжится с сохранённого места после перерыва. До подтверждения импорта история Mattermost не меняется.</p>
+      <div class="actions"><button id="prepare" class="button primary" type="button">Prepare migration <span aria-hidden="true">→</span></button><button id="export" class="button secondary" type="button">Export archive only</button></div>
+      <p class="hint">Exports can resume from saved progress after an interruption. Mattermost history changes only after you confirm the import.</p>
     </section>
     <section id="progress-card" class="card" aria-labelledby="progress-heading" hidden>
-      <div class="section-heading"><span class="step" id="progress-step">3</span><h2 id="progress-heading">Ход переноса</h2><span id="job-badge" class="job-badge"></span></div>
-      <div class="progress-line"><strong id="progress-label">Подготовка</strong><span id="progress-count"></span></div>
-      <progress id="progress-bar" aria-label="Ход операции"></progress>
+      <div class="section-heading"><span class="step" id="progress-step">3</span><h2 id="progress-heading">Migration progress</h2><span id="job-badge" class="job-badge"></span></div>
+      <div class="progress-line"><strong id="progress-label">Preparing</strong><span id="progress-count"></span></div>
+      <progress id="progress-bar" aria-label="Operation progress"></progress>
       <p id="progress-detail" class="hint"></p>
       <div id="job-error" class="notice error" role="alert" hidden></div>
       <div id="summary" class="metrics" hidden></div>
       <div id="archive-warning" class="notice error" role="status" hidden></div>
       <p id="archive-location" class="archive-location" hidden></p>
-      <div id="import-review" class="notice" hidden><strong>Архив подготовлен. Проверьте аккаунт и сервер.</strong><p id="review-target"></p><p id="review-accounts"></p><p>Импорт сохраняет авторов, время, ветки и доступные файлы. После запуска серверная задача должна завершиться.</p></div>
+      <div id="import-review" class="notice" hidden><strong>Archive prepared. Review the account and server.</strong><p id="review-target"></p><p id="review-accounts"></p><p>Import preserves authors, timestamps, threads, and available files. Once started, the server job must finish.</p></div>
       <div id="preview-warning" class="notice error" role="status" hidden></div>
-      <div id="operator-panel" class="notice" hidden><strong id="operator-heading">Архив готов для оператора сервера</strong><p id="operator-description"></p><p>На сервере оператор запускает предварительную проверку, указав серверный путь к архиву:</p><pre id="operator-command"></pre><p>После проверки оператор добавляет <code>--execute</code>. Дополнительные права вашему аккаунту не требуются.</p></div>
+      <div id="operator-panel" class="notice" hidden><strong id="operator-heading">Archive ready for the server operator</strong><p id="operator-description"></p><p>On the server, the operator previews the import using the archive path on that server:</p><pre id="operator-command"></pre><p>After reviewing the preview, the operator adds <code>--execute</code>. Your account does not need additional permissions.</p></div>
       <div id="private-group-note" class="notice" hidden><p id="private-group-count"></p><ul id="private-group-list"></ul></div>
       <p id="source-update-note" class="notice" hidden></p>
-      <label id="missing-files-choice" class="missing-choice" hidden><input id="allow-missing" type="checkbox"><span>Я просмотрел список недоступных вложений и разрешаю импорт доступной истории с явным отчётом об исключениях.</span></label>
-      <details id="identity-review" class="advanced" hidden><summary>Проверить сопоставление авторов</summary><div class="mapping-table"><table><thead><tr><th>Slack ID</th><th>Mattermost</th></tr></thead><tbody id="identity-rows"></tbody></table></div></details>
-      <div class="actions"><button id="execute-import" class="button primary" type="button" hidden>Импортировать в Mattermost</button><button id="cancel" class="button secondary" type="button" hidden>Приостановить выгрузку</button><button id="resume" class="button secondary" type="button" hidden>Продолжить</button><button id="new-export" class="button secondary" type="button" hidden>Новая выгрузка</button></div>
-      <details class="advanced"><summary>Подробности и журнал</summary><p id="log-path" class="hint"></p><ol id="events" class="events"></ol><pre id="receipt"></pre></details>
+      <label id="missing-files-choice" class="missing-choice" hidden><input id="allow-missing" type="checkbox"><span>I reviewed the unavailable attachments and allow the available history to be imported with an explicit exception report.</span></label>
+      <details id="identity-review" class="advanced" hidden><summary>Review author mapping</summary><div class="mapping-table"><table><thead><tr><th>Slack ID</th><th>Mattermost</th></tr></thead><tbody id="identity-rows"></tbody></table></div></details>
+      <div class="actions"><button id="execute-import" class="button primary" type="button" hidden>Import into Mattermost</button><button id="cancel" class="button secondary" type="button" hidden>Pause export</button><button id="resume" class="button secondary" type="button" hidden>Resume</button><button id="new-export" class="button secondary" type="button" hidden>New export</button></div>
+      <details class="advanced"><summary>Details and log</summary><p id="log-path" class="hint"></p><ol id="events" class="events"></ol><pre id="receipt"></pre></details>
     </section>
-    <footer>Glide Slack CLI <span>·</span> Приватные архивы остаются на вашем компьютере, пока вы явно не запустите передачу или импорт.</footer>
+    <footer>Glide Slack CLI <span>·</span> Private archives stay on your computer until you explicitly start a transfer or import.</footer>
   </main>
 </body>
 </html>

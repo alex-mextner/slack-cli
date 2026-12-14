@@ -102,12 +102,12 @@ def installed_probe(cache):
             "build": json.loads(files("slack_cli").joinpath("assets/build-info.json").read_text())}
 
 
-def verify_installed(root, release, evidence, stage):
+def verify_installed(root, release, evidence, stage, expected_platform):
     output = run_stage(stage + "-runtime", [str(root / "current/bin/python"), "-I", str(Path(__file__).resolve()),
                        "--probe", "--cache", str(root / "mmctl")], evidence, timeout=180)
     actual = json.loads(output)
     expected = {"python": release["python_version"], "pillow": release["pillow_version"],
-                "application": release["version"], "platform": "darwin_arm64", "mmctl_version": "12.1.1"}
+                "application": release["version"], "platform": expected_platform, "mmctl_version": "12.1.1"}
     for key, value in expected.items():
         if actual[key] != value:
             raise AssertionError("Installed " + key + " does not match the release")
@@ -124,9 +124,11 @@ def verify_installed(root, release, evidence, stage):
     return actual
 
 
-def exercise(archive, expected_commit, evidence):
-    if os.environ.get("GITHUB_ACTIONS") != "true" or (platform.system(), platform.machine()) != ("Darwin", "arm64"):
-        raise RuntimeError("This native acceptance requires the approved macos-15 ARM64 hosted CI runner")
+def exercise(archive, expected_commit, evidence, expected_platform):
+    architecture = {"darwin_arm64": "arm64", "darwin_amd64": "x86_64"}.get(expected_platform)
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or architecture is None
+            or (platform.system(), platform.machine()) != ("Darwin", architecture)):
+        raise RuntimeError("This native acceptance requires the declared hosted macOS architecture")
     with tempfile.TemporaryDirectory(prefix="slack-cli-portable-ci-") as temporary:
         work = Path(temporary)
         environment = bootstrap_environment(work)
@@ -136,10 +138,10 @@ def exercise(archive, expected_commit, evidence):
         first = run_stage("fresh-install", command, evidence, environment=environment)
         if "Preparing verified Python" not in first:
             raise AssertionError("The no-preinstalled-Python bootstrap was not exercised")
-        actual = verify_installed(root, release, evidence, "fresh")
+        actual = verify_installed(root, release, evidence, "fresh", expected_platform)
         previous = (root / "current").resolve()
         run_stage("repeat-install", command, evidence, environment=environment)
-        verify_installed(root, release, evidence, "repeat")
+        verify_installed(root, release, evidence, "repeat", expected_platform)
         if (root / "current").resolve() != previous or len(list((root / "versions").iterdir())) != 1:
             raise AssertionError("A repeat installation did not preserve the verified environment")
         return {"status": "passed", "fresh_install": True, "preinstalled_python_visible": False,
@@ -151,6 +153,7 @@ def main():
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--evidence", type=Path)
     parser.add_argument("--expected-commit")
+    parser.add_argument("--expected-platform", choices=("darwin_amd64", "darwin_arm64"))
     parser.add_argument("--probe", action="store_true")
     parser.add_argument("--cache", type=Path)
     args = parser.parse_args()
@@ -158,12 +161,12 @@ def main():
     if args.probe:
         print(json.dumps(installed_probe(args.cache)))
         return 0
-    if args.archive is None or args.evidence is None or not args.expected_commit:
-        parser.error("--archive, --evidence and --expected-commit are required")
+    if args.archive is None or args.evidence is None or not args.expected_commit or not args.expected_platform:
+        parser.error("--archive, --evidence, --expected-commit and --expected-platform are required")
     args.evidence.mkdir(parents=True, exist_ok=True, mode=0o700)
     result = {"status": "failed", "source_commit": args.expected_commit}
     try:
-        result = exercise(args.archive.resolve(), args.expected_commit, args.evidence)
+        result = exercise(args.archive.resolve(), args.expected_commit, args.evidence, args.expected_platform)
     except Exception as exc:
         result.update(error_type=type(exc).__name__, error=str(exc))
         raise

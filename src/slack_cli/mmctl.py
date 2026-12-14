@@ -150,7 +150,7 @@ def json_values(raw):
     return result
 
 
-def validation_summary(raw):
+def read_validation_summary(raw):
     require(
         "skipping online checks" not in raw.lower(), "validation_online_checks_skipped"
     )
@@ -169,9 +169,12 @@ def validation_summary(raw):
         summary["errors"] is None or isinstance(summary["errors"], list),
         "validation_summary_invalid",
     )
-    require(
-        not summary["errors"], "validation_failed", errors=len(summary["errors"] or [])
-    )
+    return summary
+
+
+def validation_summary(raw):
+    summary = read_validation_summary(raw)
+    require(not summary["errors"], "validation_failed", errors=len(summary["errors"] or []))
     return summary
 
 
@@ -184,10 +187,16 @@ class Mmctl:
         username="slack-cli",
         local_socket=None,
         reports=None,
+        *,
+        validation_client=None,
+        identities=None,
+        server_version=None,
     ):
         self.binary, self.origin, self.token = str(binary), origin, access_token
         self.username, self.local_socket = username, local_socket
         self.reports = private_directory(reports) if reports else None
+        self.validation_client, self.identities = validation_client, identities
+        self.server_version, self.validation_receipt = server_version, None
 
     @contextlib.contextmanager
     def _credentials(self):
@@ -249,11 +258,33 @@ class Mmctl:
         return result.stdout
 
     def validate(self, archive):
-        return validation_summary(
-            self.run(
-                ["import", "validate", str(archive), "--check-server-duplicates=false"]
-            )
-        )
+        before = digest_file(archive)
+        summary = read_validation_summary(self.run(
+            ["import", "validate", str(archive), "--check-server-duplicates=false"]
+        ))
+        assessment = {"status": "passed", "native_errors": len(summary["errors"] or []),
+                      "unresolved_errors": 0, "bundle_sha256": before}
+        if summary["errors"]:
+            assessment.update(self._existing_reference_assessment(summary, archive))
+        require(digest_file(archive) == before, "native_bundle_changed")
+        if self.reports:
+            report = self.reports / "mmctl-validation-assessment.json"
+            assessment["report"] = str(report)
+            save_json(report, {"native_summary": summary, "assessment": assessment})
+        self.validation_receipt = assessment
+        return assessment
+
+    def _existing_reference_assessment(self, summary, archive):
+        from .mmctl_compat import verify_existing_references
+        client = self.validation_client
+        require(client is not None and self.identities is not None, "validation_failed",
+                errors=len(summary["errors"]))
+        require(client.origin == self.origin and client.token == self.token
+                and client.native_socket == self.local_socket, "validation_failed",
+                reason="validation_destination_mismatch")
+        proof = verify_existing_references(summary, archive, client, self.identities,
+                                           server_version=self.server_version, binary=self.binary)
+        return {"status": "verified_existing_references", "compatibility": proof}
 
     def process(self, name, local=False):
         arguments = [
