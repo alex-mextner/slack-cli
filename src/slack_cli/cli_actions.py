@@ -1,0 +1,137 @@
+"""Small command handlers; ordinary exports use stored browser authorizations."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import threading
+
+from . import auth
+from .auth_config import provider_config, slack_manifest
+from .auth_setup import registration_info, save_public_config
+from .wizard_jobs import public_value
+
+
+def output(value):
+    print(json.dumps(public_value(value), ensure_ascii=False, indent=2))
+
+
+def setup_command(ns, _log):
+    from .wizard import serve
+    return serve(open_browser=not ns.no_browser, archive=ns.archive)
+
+
+def login_command(ns, _log):
+    credential = auth.login(ns.provider, workspace=ns.workspace, origin=ns.server,
+                            open_browser=not ns.no_browser)
+    output({key: credential.get(key) for key in
+            ("provider", "user_id", "username", "workspace_id", "workspace_name", "origin")})
+    return 0
+
+
+def status_command(_ns, _log):
+    from .build_info import runtime_identity
+    output({"tool": runtime_identity(), "profiles": auth.ProfileStore().public_status(),
+            "applications": {name: {"ready": provider_config(name)["ready"]}
+                             for name in ("slack", "mattermost")}})
+    return 0
+
+
+def logout_command(ns, _log):
+    auth.logout(ns.provider, workspace=ns.workspace if ns.provider == "slack" else None,
+                origin="https://slack.com" if ns.provider == "slack" else ns.server)
+    output({"disconnected": ns.provider})
+    return 0
+
+
+def manifest_command(ns, _log):
+    manifest = slack_manifest()
+    if ns.output:
+        with ns.output.expanduser().open("x", encoding="utf-8") as stream:
+            json.dump(manifest, stream, indent=2)
+            stream.write("\n")
+        output({"manifest": str(ns.output)})
+    else:
+        output(manifest)
+    return 0
+
+
+def configure_command(ns, _log):
+    configured = []
+    for provider, client_id in (("slack", ns.slack_client_id), ("mattermost", ns.mattermost_client_id)):
+        if client_id:
+            configured.append(save_public_config(provider, client_id, origin=ns.server, workspace=ns.workspace))
+    output({"configured": configured} if configured else registration_info(ns.server))
+    return 0
+
+
+def inspect_command(ns, _log):
+    from .archive_input import inspect_archive
+    output(inspect_archive(ns.archive))
+    return 0
+
+
+def export_command(ns, log):
+    from .exporter import export
+    credential = auth.ensure("slack", workspace=ns.workspace, browser=not ns.no_browser)
+    token = lambda: auth.token_for("slack", workspace=credential["workspace_id"], browser=False)
+    cancelled = threading.Event()
+    try:
+        report = export(credential["workspace_id"], ns.scope, ns.output, token=token,
+                        progress=log.progress, cancel=cancelled, resume=not ns.no_resume,
+                        allow_partial=ns.allow_partial)
+    except KeyboardInterrupt:
+        cancelled.set()
+        raise
+    output(report)
+    return 0
+
+
+def import_command(ns, log):
+    from .importer import import_archive
+    credential = auth.ensure("mattermost", origin=ns.server, browser=not ns.no_browser)
+    settings = {"team": ns.team, "progress": log.progress, "identity_map": ns.identities,
+                "allow_missing_attachments": ns.allow_missing_attachments}
+    preview = import_archive(ns.archive, ns.server, credential["access_token"], execute=False, **settings)
+    if ns.dry_run or preview.get("requires_operator"):
+        output(preview)
+        return 0 if ns.dry_run else 2
+    log.event("reviewed_preview", messages=preview.get("messages"), destination=ns.server)
+    result = import_archive(ns.archive, ns.server, credential["access_token"], execute=True,
+                            expected_plan_digest=preview["plan_digest"], **settings)
+    output(result)
+    return 0
+
+
+def server_import_command(ns, log):
+    from .server_import import server_import
+    result = server_import(ns.archive, team=ns.team, execute=ns.execute,
+                           progress=log.progress, identity_map=ns.identities, state_dir=ns.state_dir,
+                           allow_missing_attachments=ns.allow_missing_attachments)
+    output(result)
+    return 0
+
+
+def handoff_command(ns, log):
+    from .transfer import transfer_archive
+    result = transfer_archive(ns.archive, host=ns.ssh_host, user=ns.ssh_user, port=ns.ssh_port,
+                              directory=ns.remote_dir, team=ns.team, progress=log.progress)
+    output(result)
+    return 0
+
+
+def convert_command(ns, _log):
+    from .direct import convert
+    result = convert(ns.archive, ns.identities, ns.output, ns.allow_missing_attachments)
+    if result is not None:
+        output(result)
+    return 0
+
+
+HANDLERS = {
+    "setup": setup_command, "wizard": setup_command, "login": login_command,
+    "status": status_command, "logout": logout_command, "manifest": manifest_command,
+    "configure": configure_command, "inspect": inspect_command, "export": export_command,
+    "import": import_command, "server-import": server_import_command,
+    "convert": convert_command, "dm-import": convert_command, "handoff": handoff_command,
+}

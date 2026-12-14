@@ -1,0 +1,10 @@
+{
+  "is_public": true,
+  "is_trusted": false,
+  "name": "Glide Slack Migration",
+  "description": "Import your Slack history and attachments",
+  "homepage": "https://github.com/alex-mextner/slack-cli",
+  "callback_urls": [
+    "http://localhost:53682/oauth/mattermost/callback"
+  ]
+}

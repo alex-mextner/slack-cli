@@ -1,0 +1,96 @@
+"""Bounded synthetic checks for reviewed import plans and fresh/resumed exports."""
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from slack_cli.auth_store import ProfileStore
+from slack_cli.auth_http import AuthError
+from slack_cli.wizard_jobs import MigrationJobs
+
+
+class WizardJobTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(prefix="slack-cli-jobs-test-")
+        self.root=Path(self.tmp.name)
+        self.jobs=MigrationJobs(ProfileStore(self.root/"profiles"),root=self.root/"jobs")
+        self.jobs.parameters.update(archive=str(self.root/"source.zip"),workspace="TEXAMPLE1",
+                                    output=str(self.root/"new.zip"))
+        self.jobs.job={"status":"preview","result":{"status":"preview","plan_digest":"reviewed-plan"}}
+
+    def tearDown(self):
+        if self.jobs.worker:self.jobs.worker.join(timeout=5)
+        self.tmp.cleanup()
+
+    def test_execute_carries_digest_of_reviewed_preview(self):
+        summary={"messages":2,"conversations":1,"replies":1,"unavailable":0,"downloaded":1}
+        with patch("slack_cli.archive_input.inspect_archive",return_value=summary), patch(
+                "slack_cli.auth.ensure",return_value={"access_token":"synthetic"}), patch(
+                "slack_cli.importer.import_archive",return_value={"status":"complete"}) as run:
+            self.jobs.start("import",{})
+            self.jobs.worker.join(timeout=5)
+        self.assertEqual(run.call_args.kwargs["expected_plan_digest"],"reviewed-plan")
+        self.assertEqual(self.jobs.snapshot()["job"]["status"],"completed")
+
+    def test_changed_destination_requires_new_preview(self):
+        with self.assertRaises(ValueError):
+            self.jobs.start("import",{"server_url":"https://other.example.invalid"})
+
+    def test_operator_preview_cannot_invoke_admin_import(self):
+        self.jobs.job["result"]={"status":"requires_operator","requires_operator":True}
+        with self.assertRaises(ValueError):
+            self.jobs.start("import",{})
+
+    def test_new_export_always_chooses_new_path_and_preserves_old_file(self):
+        old=Path(self.jobs.parameters["output"]);old.write_bytes(b"old-archive")
+        first=self.jobs.new_export()
+        second=self.jobs.new_export()
+        self.assertNotEqual(first["output"],second["output"])
+        self.assertNotEqual(first["output"],str(old))
+        self.assertEqual(first["archive"],"")
+        self.assertEqual(old.read_bytes(),b"old-archive")
+
+    def test_initial_archive_takes_precedence_over_old_completed_job(self):
+        self.jobs._persist()
+        selected=self.root/"selected.zip"
+        restored=MigrationJobs(self.jobs.store,root=self.root/"jobs",initial_archive=selected)
+        self.assertEqual(restored.parameters["archive"],str(selected))
+
+    def test_handoff_uses_explicit_destination_without_starting_native_import(self):
+        response={"status":"transferred","bytes":197,"remote_archive":"/private/source.zip",
+                  "server_command":"slack-cli server-import /private/source.zip","requires_operator":True}
+        with patch("slack_cli.transfer.transfer_archive",return_value=response) as transfer, patch(
+                "slack_cli.importer.import_archive") as native:
+            self.jobs.start("handoff",{"ssh_host":"operator.example.invalid","ssh_user":"operator",
+                                      "ssh_port":22222,"ssh_directory":"/private/drop"})
+            self.jobs.worker.join(timeout=5)
+        self.assertEqual(transfer.call_args.kwargs["host"],"operator.example.invalid")
+        self.assertEqual(transfer.call_args.kwargs["directory"],"/private/drop")
+        self.assertEqual(self.jobs.snapshot()["job"]["status"],"transferred")
+        native.assert_not_called()
+
+    def test_completed_export_is_visible_when_destination_login_expired(self):
+        credential={"workspace_id":"TEXAMPLE1","user_id":"UOWNER01","access_token":"synthetic"}
+        summary={"messages":1,"conversations":1,"replies":0,"unavailable":0,"downloaded":0}
+        def exported(workspace,scope,output,**kwargs):
+            output.write_bytes(b"synthetic completed export fixture")
+            return {"archive":str(output),"export_state":"complete","messages":1}
+        with patch("slack_cli.exporter.export",side_effect=exported), patch(
+                "slack_cli.archive_input.inspect_archive",return_value=summary), patch(
+                "slack_cli.auth.ensure",side_effect=[credential,AuthError("Connect Mattermost again")]):
+            self.jobs.start("prepare",{"archive":""})
+            self.jobs.worker.join(timeout=5)
+        state=self.jobs.snapshot()
+        self.assertEqual(state["job"]["status"],"error")
+        self.assertEqual(state["job"]["archive"],state["parameters"]["output"])
+        self.assertTrue(Path(state["job"]["archive"]).is_file())
+
+    def test_private_resume_state_omits_provider_credentials(self):
+        self.jobs.job["result"]={"access_token":"synthetic-private","refresh_token":"synthetic-refresh"}
+        self.jobs._persist()
+        text=(self.jobs.root/"last-job.json").read_text()
+        self.assertNotIn("synthetic-private",text)
+        self.assertNotIn("synthetic-refresh",text)
+
+if __name__=="__main__":
+    unittest.main()

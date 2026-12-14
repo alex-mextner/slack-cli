@@ -1,69 +1,115 @@
-# slack-cli
+# Slack CLI for Glide
 
-Local migration of Slack history using explicitly granted, read-only user OAuth access, and conversion to native Mattermost bulk-import archives. This is not the official Slack developer CLI.
+Export the history visible to your Slack account and migrate it into Mattermost. The package contains the exporter, a browser setup window, native Mattermost conversion, a verified `mmctl` installer, and a managed server import command.
 
-## Install
+The repository is private. A portable release bundle can be handed to another person; running that received bundle does not require access to this repository or another source checkout. Each person signs in with their own Slack and Mattermost accounts. Credentials stay in their own private local profile.
 
-Python 3.10+ with uv or pipx. For this private repository, the installing user's GitHub account must have read access; use normal GitHub authentication.
+## Start
 
-```sh
-uv tool install --from git+https://github.com/alex-mextner/slack-cli.git glide-slack-cli
-slack-cli --version
-```
-
-## Export your own accessible Slack history
-
-1. Run `slack-cli manifest` and create an internal Slack app using the generated manifest at https://api.slack.com/apps. Have the workspace administrator approve the requested user scopes. Install or authorize the app as the person whose accessible conversations are to be migrated.
-2. Use the official User OAuth token issued for that authorization. The tool prompts without echoing it, or accepts `SLACK_USER_TOKEN` from the calling environment. It does not read browser sessions, cookies, other applications' credentials or store tokens. Never put credentials in source control or chat messages.
-3. Confirm the expected workspace ID and explicitly select the scope:
+Unpack the portable bundle, run its installer, then start:
 
 ```sh
-slack-cli export --workspace YOUR_WORKSPACE_ID --scope dm --output ./my-dms.zip
-slack-cli inspect ./my-dms.zip
-# For an authorized full workspace migration, only if approved:
-slack-cli export --workspace YOUR_WORKSPACE_ID --scope all --output ./workspace.zip
+slack-cli
 ```
 
-This uses the documented Conversations API, with cursor pagination and rate-limit backoff. It fails closed on API/coverage errors rather than marking a partial ZIP complete. A successful export means the API-visible data returned at the cutoff, not all Slack data ever created. Current version exports text, threads, reactions metadata and file references, not binary files, deleted messages or Canvas contents. It may require an internal app rather than a rate-limited external installation. Output is private, create-only; use a different filename for each run. Do not commit or publicly share real archives.
+The setup window has **Connect Slack** and **Connect Mattermost** buttons. Login uses each service's normal authorization page, a local callback, PKCE, and a single-use state value. A workspace operator registers the public OAuth applications once; public application IDs can be bundled with the utility. See [installation and account setup](docs/installation.md), [application registration](config/), and [archive format](docs/archive-format.md).
 
-## Existing-user DM import (operator review)
+Source installation requires Python 3.11 or newer:
 
-Danny can supply his own DM archive using an approved private transfer. The server operator prepares a **reviewed** mapping against existing Mattermost accounts, not a client-supplied or guessed mapping. Example with synthetic IDs:
+```sh
+python3 -m venv ~/.local/share/glide-slack-cli/venv
+~/.local/share/glide-slack-cli/venv/bin/pip install .
+~/.local/share/glide-slack-cli/venv/bin/slack-cli
+```
+
+The portable installer prepares its own user-local Python environment. It installs the image decoder used to validate custom emoji and downloads the exact supported `mmctl` release when an import needs it. `mmctl` archive and executable SHA256 values are checked before execution. The current native target is Mattermost **12.1.1**.
+
+## Export
+
+The browser window defaults to personal conversations. Select all conversations for a full export of the conversations your account can access.
+
+```sh
+slack-cli login slack
+slack-cli export --workspace TXXXXXXXX --scope all --output ~/Downloads/slack-all.zip
+slack-cli export --workspace TXXXXXXXX --scope dm --output ~/Downloads/slack-personal.zip
+slack-cli inspect ~/Downloads/slack-all.zip
+```
+
+The archive includes public and private channels accessible to the authorized account, direct and group conversations, message timestamps, authors, replies, observed reactions, original attachment bytes, custom emoji and source metadata. It preserves exact Slack source keys independently of Mattermost's millisecond timestamps.
+
+Exports save private checkpoints next to the output. An interruption retains pagination and file progress. Re-running the same command resumes that checkpoint. A **new export** uses a new output path and a new snapshot cutoff; an existing archive is never overwritten.
+
+Slack can withhold deleted files, externally hosted files, history outside account access or retention, and some reaction actors. The archive records those limitations and unavailable items. A partial export is explicitly marked; it cannot silently become a complete archive. Tokens are sent only to the intended Slack API or permitted Slack file host.
+
+## Import into Mattermost
+
+Sign in, preview the plan, and confirm it in the setup window. Existing users are matched through reviewed mappings or exact email identity. Missing authors become disabled historical accounts; existing account passwords, roles, authentication methods and locale are not rewritten.
+
+```sh
+slack-cli login mattermost --server https://chat.glide.vc
+slack-cli import ~/Downloads/slack-all.zip --server https://chat.glide.vc --dry-run
+slack-cli import ~/Downloads/slack-all.zip --server https://chat.glide.vc
+```
+
+Native historical imports require a Mattermost system administrator. A regular user's preview produces an operator handoff command and preserves the local archive. Connecting an ordinary Mattermost account does not grant administrative import privileges.
+
+The utility prepares a self-contained native ZIP, validates the final native `mmctl` summary, uploads using resumable bounded chunks, starts a native import job, waits for its terminal result, and reads back imported posts. It verifies source keys, author identities, timestamps, thread roots, conversation access, observed reaction actors, and required file bytes. Custom emoji use names scoped to the Slack workspace and original image content; existing global emoji images are preserved. The importer reads back every expected emoji image and verifies its SHA256. Receipts say which dimensions were checked and retain any source exceptions.
+
+A repeat reconciles Slack workspace/channel/timestamp keys against destination posts. Unchanged posts retain their native IDs. Later replies and recovered attachments enrich existing history. Content changes are represented in the preview. The managed maintenance route can update historical content in place with a private before-image journal. A remote import defers those changes and reports them while importing independent new history.
+
+Missing source attachment bytes block import by default. The window offers an explicit option to accept the documented gaps. The equivalent CLI flag is `--allow-missing-attachments`; its receipt remains marked with exceptions.
+
+## Operator import on the managed ChatApp server
+
+Danny can export his own conversations and give the archive to the authorized operator. The same installed utility runs on the ChatApp server:
+
+```sh
+sudo /path/to/slack-cli server-import /private/path/slack-personal.zip
+sudo /path/to/slack-cli server-import /private/path/slack-personal.zip --execute
+```
+
+The first command previews without stopping the service. The operator command uses the service’s existing declared owner credential through an ordinary loopback login, validates the administrator identity, and logs that temporary session out when finished. Native mmctl uses the managed local socket; data and image verification use authenticated API routes. Execution validates the source and destination before maintenance, stops the ChatApp service through its managed backup hook, verifies the new database archive and matching filesystem snapshot, and starts an isolated loopback import process. Its private file ceiling is 512 MiB. Notification delivery is disabled in that process. The serving service and its previously active backup timer are restarted in cleanup, including failed imports. The host is never rebooted.
+
+The public upload configuration is preserved. This path handles archives larger than the public upload limit without changing that public limit. An individual source file larger than the private maintenance ceiling is a reported limitation, not silently truncated data.
+
+This command targets the managed ChatApp service layout. Other Mattermost installations use the authenticated remote import flow or adapt an operator deployment through their own managed configuration.
+
+## Existing identity maps and offline conversion
+
+A reviewed mapping can be passed with `--identities /private/path/identities.json`:
 
 ```json
-{"workspace_id":"TEXAMPLE1","owner_slack_id":"UOWNER01","users":{"UOWNER01":"owner","UMEMBER1":"member"}}
+{
+  "workspace_id": "TEXAMPLE1",
+  "owner_slack_id": "UOWNER01",
+  "users": {
+    "UOWNER01": "owner",
+    "UMEMBER1": "member"
+  }
+}
 ```
+
+The earlier reconciled list-form identity map is also supported. Explicit target user IDs are checked against the current destination.
+
+An offline existing-user DM bundle can be prepared without contacting Mattermost:
 
 ```sh
-export SLACK_CLI_CONVERTER_DIR=/path/to/glide-infra/packages/chatapp-slack-import
-slack-cli dm-import --archive my-dms.zip --identities reviewed-identities.json --output mattermost-dms.zip
+slack-cli dm-import --archive slack-personal.zip \
+  --identities identities.json --output mattermost-personal.zip
 ```
 
-The ZIP contains only version, direct_channel and direct_post records. No users, passwords, account creation, team or role changes. An unreviewed participant, wrong workspace/owner, inconsistent threads or native identity collision fails conversion. File references cause failure by default; `--allow-missing-attachments` explicitly permits a **text-only** import with a missing-files receipt. Native reaction actors and file bytes are not restored by this DM-only converter. Historical formatting uses the existing converter's normalization. Keep originals private. Validate and test on a non-production instance before use. Because Mattermost native deduplication is based on rendered body, timestamp, and participants, changed messages/reactions need operator reconciliation; do not blindly replay changed snapshots.
+This requires an explicit complete mapping and does not run the import. The normal `import` and `server-import` commands automate native validation, execution and verification.
 
-## Full workspace conversion
+## Private state and diagnostics
 
-`slack-cli convert --help` exposes the existing Glide converter. Requires independently verified archive digest, target snapshot, reconciled identity map, public/private channel memberships, attachment manifest and local binaries. This legacy converter targets a fresh private team and is **not** a general incremental import. Group DMs and archived channels require additional policies; it rejects unsupported input rather than widening access. The existing converter remains in `glide-infra/packages/chatapp-slack-import` and is invoked using `SLACK_CLI_CONVERTER_DIR` or its installed executable, whose native acceptance targets Mattermost 12.1.1. See the internal repository README for full operator and native CI procedures.
+Authorization profiles are private files under `~/.config/glide-slack-cli`. Export checkpoints and archive files are private. Native plans, upload checkpoints and import receipts are under `~/.local/state/glide-slack-cli/imports`, bound to the source archive and destination identity. Operator maintenance runs keep their receipts and before-image journals in the managed service state directory.
 
-## Mattermost / ChatApp
+Every CLI command prints a private temporary log path at startup and completion. Logs contain stages, counts and sanitized errors. They omit tokens and authorization headers. Native diagnostic reports can contain private source identifiers and are stored with the import receipt rather than printed into shared logs.
 
-The server operator uses the stock privileged mmctl bulk import. Do not grant import privileges to regular users or add a public arbitrary-archive execution endpoint. Use a reviewed, privately transferred archive, verify backup, validate native schema (including validation response contents), import on a staging server, and check ACLs and duplicate behavior. With an already authenticated system-admin mmctl profile:
+## Validation and provenance
 
-```sh
-mmctl import validate mattermost-dms.zip
-mmctl import upload mattermost-dms.zip
-mmctl import list available
-# use the exact import filename returned by mmctl:
-mmctl import process IMPORT_FILENAME --workers 1
-mmctl import job show JOB_ID
-```
+CI installs the built package in a clean environment and runs the regression suite. A separate disposable native Mattermost 12.1.1/PostgreSQL 17 acceptance job checks initial import, attachment hashes, custom emoji, exact private/direct access, disabled historical accounts, repeat identity stability, a later thread reply, an in-place source edit through the native local socket, unchanged file IDs and passwords, and an administrator importing a direct conversation they do not belong to.
 
-For the existing Glide server deployment, follow its local-mode maintenance procedure and explicit operator authorization. The commands above are not an automatic production deploy. Do not publish messages, mapping, source data, or credentials in this repository.
+The Slack Markdown renderer and managed maintenance design preserve behavior from the earlier reviewed `chatapp-slack-import` package in Glide infrastructure. They are packaged here with regression coverage. Runtime operation does not depend on that checkout.
 
-## Tests
-
-```sh
-SLACK_CLI_CONVERTER_DIR=/path/to/glide-infra/packages/chatapp-slack-import PYTHONPATH=src python -m unittest discover -s tests -v
-```
-
-All checked-in fixtures are synthetic. No real Slack data is included.
+Release completion requires the recorded reviews and green native acceptance results. Live workspace authorization and source completeness are reported separately from synthetic fixture coverage.

@@ -1,0 +1,219 @@
+"""Independent failure-path regressions; service actions are simulated."""
+from __future__ import annotations
+
+from contextlib import nullcontext, redirect_stderr
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from slack_cli import server_import as maintenance
+from slack_cli.run_log import RunLog
+
+
+class Services:
+    def __init__(self, timer=True):
+        self.running = {maintenance.SERVICE: True, maintenance.TIMER: timer}
+        self.calls = []
+
+    def active(self, name):
+        return self.running[name]
+
+    def command(self, action, name, **kwargs):
+        self.calls.append((action, name))
+        if action in {"start", "stop"}:
+            self.running[name] = action == "start"
+        return SimpleNamespace(returncode=0, stdout="")
+
+
+class ServerImportFailures(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.archive = self.root / "source.zip"
+        self.archive.write_bytes(b"synthetic archive")
+        self.config = self.root / "config.json"
+        self.config.write_text(json.dumps({"ServiceSettings": {}, "FileSettings": {}}))
+        self.base = self.root / "runs"
+        self.base.mkdir()
+        self.account = SimpleNamespace(pw_uid=1001, pw_gid=1001)
+        self.services = Services()
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def restored(self):
+        self.assertTrue(self.services.running[maintenance.SERVICE])
+        self.assertTrue(self.services.running[maintenance.TIMER])
+        self.assertIn(("start", maintenance.SERVICE), self.services.calls)
+
+    def maintenance_context(self, progress=None):
+        return maintenance._maintenance(progress)
+
+    def patch_services(self):
+        return patch.multiple(
+            maintenance,
+            _active=self.services.active,
+            _systemctl=self.services.command,
+            _backup_after=Mock(return_value={"archive": "verified-backup", "snapshot": "verified-snapshot"}),
+        )
+
+    def test_malformed_preflight_never_enters_maintenance(self):
+        self.preflight(error=ValueError("malformed_source_archive"))
+
+    def test_missing_files_preflight_never_enters_maintenance(self):
+        self.preflight(preview={"conflicts": [], "missing_attachments": 1})
+
+    def test_conflict_preflight_never_enters_maintenance(self):
+        self.preflight(preview={"conflicts": [{"source": "synthetic"}], "missing_attachments": 0})
+
+    def preflight(self, preview=None, error=None):
+        source = Mock(side_effect=error, return_value=preview)
+        actions = Mock(side_effect=AssertionError("maintenance reached before preflight completed"))
+        socket = SimpleNamespace(is_socket=lambda: True)
+        with patch.object(maintenance.os, "geteuid", return_value=0), \
+             patch.object(maintenance, "SOCKET", socket), patch.object(maintenance, "CONFIG", self.config), \
+             patch.object(maintenance, "_runtime", return_value=self.root), \
+             patch.object(maintenance, "_operator_session", return_value=nullcontext(
+                 SimpleNamespace(origin="http://127.0.0.1:8065", token="synthetic"))), \
+             patch.object(maintenance, "import_archive", source), \
+             patch.object(maintenance, "_maintenance", actions), \
+             patch.object(maintenance, "_systemctl", actions):
+            with self.assertRaises(ValueError):
+                maintenance.server_import(self.archive, execute=True)
+        actions.assert_not_called()
+
+    def test_missing_backup_restores_service_and_timer(self):
+        with self.patch_services(), \
+             patch.object(maintenance, "_backup_after", side_effect=ValueError("backup_missing")):
+            with self.assertRaisesRegex(ValueError, "backup_missing"):
+                with self.maintenance_context():
+                    self.fail("import was allowed without a backup")
+        self.restored()
+
+    def test_inactive_backup_timer_stays_inactive(self):
+        self.services = Services(timer=False)
+        with self.patch_services():
+            with self.maintenance_context():
+                self.assertFalse(self.services.running[maintenance.SERVICE])
+        self.assertTrue(self.services.running[maintenance.SERVICE])
+        self.assertFalse(self.services.running[maintenance.TIMER])
+        self.assertNotIn(("start", maintenance.TIMER), self.services.calls)
+
+    def test_progress_failure_during_restore_cannot_leave_service_stopped(self):
+        def progress(event):
+            if event["stage"] == "restore":
+                raise ValueError("log_sink_failed")
+        with self.patch_services():
+            with self.assertRaisesRegex(ValueError, "log_sink_failed"):
+                with self.maintenance_context(progress):
+                    pass
+        self.restored()
+
+    def run_error(self, error, *, child_start=False):
+        server = patch.object(maintenance.subprocess, "Popen", side_effect=error) if child_start else \
+                 patch.object(maintenance, "_server", return_value=nullcontext(self.root / "local.socket"))
+        import_call = patch.object(maintenance, "import_archive", side_effect=error)
+        with self.patch_services(), patch.object(maintenance, "CONFIG", self.config), \
+             patch.object(maintenance.os, "chown"), \
+             patch.object(maintenance, "_as_user", return_value=nullcontext()), \
+             server, import_call:
+            with self.assertRaises(type(error)):
+                maintenance._run(self.archive, "glide-vc", None, None, self.root,
+                                 self.base, self.account, False)
+        self.restored()
+        self.assertFalse(any(self.base.glob("run-*/source.zip")))
+        if child_start:
+            self.assertFalse(any(self.base.glob("run-*/config.json")))
+
+    def test_child_start_failure_restores_managed_service(self):
+        self.run_error(OSError("synthetic child startup failure"), child_start=True)
+
+    def test_native_failure_restores_managed_service(self):
+        self.run_error(RuntimeError("synthetic native error"))
+
+    def test_native_timeout_restores_managed_service(self):
+        self.run_error(subprocess.TimeoutExpired("synthetic-native", timeout=1))
+
+    def test_keyboard_interrupt_restores_managed_service(self):
+        self.run_error(KeyboardInterrupt())
+
+    def test_open_runlog_descriptor_survives_simulated_identity_drop(self):
+        original_mkstemp = tempfile.mkstemp
+        create = lambda **kwargs: original_mkstemp(dir=self.root, **kwargs)
+        with patch("slack_cli.run_log.tempfile.mkstemp", side_effect=create), redirect_stderr(io.StringIO()):
+            with RunLog("server-import") as log:
+                os.chmod(log.path, 0)
+                with patch.object(maintenance.threading, "active_count", return_value=1), \
+                     patch.object(maintenance.os, "getgroups", return_value=[0]), \
+                     patch.object(maintenance.os, "geteuid", return_value=0), \
+                     patch.object(maintenance.os, "getegid", return_value=0), \
+                     patch.object(maintenance.os, "setgroups"), \
+                     patch.object(maintenance.os, "setegid"), patch.object(maintenance.os, "seteuid"):
+                    with maintenance._as_user(self.account):
+                        with patch("builtins.open", side_effect=PermissionError("reopen forbidden")):
+                            log.progress({"stage": "import", "completed": 1, "total": 1})
+                os.chmod(log.path, 0o600)
+            events = [json.loads(line) for line in Path(log.path).read_text().splitlines()]
+        self.assertEqual([row["stage"] for row in events], ["start", "import", "finish"])
+
+
+class WaitOwnedJobFailures(unittest.TestCase):
+    def test_timeout_waits_for_cancellation_ack_before_propagating(self):
+        self.assert_cancelled_before_raise(subprocess.TimeoutExpired("native", 1))
+
+    def test_interrupt_waits_for_cancellation_ack_before_propagating(self):
+        self.assert_cancelled_before_raise(KeyboardInterrupt())
+
+    def assert_cancelled_before_raise(self, failure):
+        from slack_cli.importer import wait_owned_job
+        events = []
+        class Client:
+            def wait_job(self, job_id, progress=None):
+                events.append("wait")
+                raise failure
+            def cancel_job(self, job_id):
+                events.extend(["cancel", "terminal_ack"])
+                return {"id": job_id, "status": "canceled"}
+        with self.assertRaises(type(failure)):
+            try:
+                wait_owned_job(Client(), "owned-job")
+            except BaseException:
+                events.append("propagated")
+                raise
+        self.assertEqual(events, ["wait", "cancel", "terminal_ack", "propagated"])
+
+    def test_unacknowledged_cancellation_has_explicit_owned_job(self):
+        from slack_cli.importer import wait_owned_job
+        class Client:
+            def wait_job(self, job_id, progress=None):
+                raise TimeoutError("native deadline")
+            def cancel_job(self, job_id):
+                raise RuntimeError("cancellation unavailable")
+        with self.assertRaisesRegex(ValueError, "native_import_cancel_failed") as caught:
+            wait_owned_job(Client(), "owned-job")
+        self.assertEqual(caught.exception.details["job_id"], "owned-job")
+
+    def test_completed_job_is_not_cancelled(self):
+        from slack_cli.importer import wait_owned_job
+        client = Mock()
+        client.wait_job.return_value = {"id": "owned-job", "status": "success"}
+        self.assertEqual(wait_owned_job(client, "owned-job")["status"], "success")
+        client.cancel_job.assert_not_called()
+
+    def test_native_cancel_accepts_already_completed_job(self):
+        from slack_cli.mm_api import Mattermost
+        client = Mattermost("https://synthetic.invalid", "synthetic-token")
+        with patch.object(client, "request", return_value={"id": "owned-job", "status": "success"}) as request:
+            result = client.cancel_job("owned-job")
+        self.assertEqual(result["status"], "success")
+        self.assertEqual([call.args[0] for call in request.call_args_list], ["GET"])
+
+
+if __name__ == "__main__":
+    unittest.main()

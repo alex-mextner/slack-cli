@@ -1,0 +1,305 @@
+"""Background migration jobs and resumable, private progress records."""
+from __future__ import annotations
+
+from datetime import datetime
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import tempfile
+import threading
+import time
+
+from . import auth
+from .auth_config import DEFAULT_MM_ORIGIN, DEFAULT_WORKSPACE, canonical_origin
+from .auth_http import AuthError
+
+
+def state_root():
+    base = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state")))
+    path = base / "glide-slack-cli"
+    if path.is_symlink():
+        raise ValueError("Migration state directory must not be a symbolic link.")
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.chmod(0o700)
+    return path
+
+
+def default_output():
+    directory = Path.home() / "Downloads"
+    if not directory.is_dir():
+        directory = Path.home()
+    return str(directory / ("slack-archive-" + datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(4) + ".zip"))
+
+
+def safe_text(value):
+    text = str(value)
+    text = re.sub(r"xox[a-zA-Z0-9.]*-[A-Za-z0-9-]+", "[redacted]", text)
+    text = re.sub(r"(?i)Bearer\s+[^\s\"']+", "Bearer [redacted]", text)
+    text = re.sub(r"(?i)((?:access_token|refresh_token|client_secret|code_verifier)\s*[:=]\s*)[^\s,}]+",
+                  r"\1[redacted]", text)
+    return "".join(char for char in text[:1600] if char in "\n\t" or ord(char) >= 32)
+
+
+def public_value(value):
+    if isinstance(value, dict):
+        hidden = {"access_token", "refresh_token", "client_secret", "code_verifier", "authorization", "token"}
+        return {str(key): public_value(item) for key, item in value.items() if str(key).lower() not in hidden}
+    if isinstance(value, (tuple, list)):
+        return [public_value(item) for item in value]
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, str):
+        return safe_text(value)
+    return value
+
+
+def safe_error_details(exc):
+    details = getattr(exc, "details", {})
+    allowed = ("job_id", "status", "count", "receipt", "server_command", "archive_bytes", "server_limit",
+               "action", "slack_id", "workspace_id", "channel_id", "source_key")
+    if not isinstance(details, dict):
+        return {}
+    return public_value({key: details[key] for key in allowed if key in details})
+
+
+class MigrationJobs:
+    def __init__(self, store, *, root=None, initial_archive=None):
+        self.store = store
+        self.root = Path(root) if root else state_root()
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.root.chmod(0o700)
+        self.lock = threading.RLock()
+        self.cancelled = threading.Event()
+        self.worker = None
+        self.log = None
+        self.parameters = {"workspace": DEFAULT_WORKSPACE, "scope": "dm", "output": default_output(),
+                           "server_url": DEFAULT_MM_ORIGIN, "team": "glide-vc",
+                           "archive": str(initial_archive or ""), "ssh_host": "", "ssh_user": "",
+                           "ssh_port": None, "ssh_directory": ""}
+        self.job = {"status": "idle", "stage": "ready", "events": [], "cancellable": False}
+        self._restore()
+        if initial_archive:
+            self.parameters["archive"] = str(initial_archive)
+
+    def _restore(self):
+        path = self.root / "last-job.json"
+        if not path.exists() or path.is_symlink() or path.stat().st_size > 262144:
+            return
+        try:
+            saved = json.loads(path.read_text())
+            self.parameters.update(saved.get("parameters", {}))
+            self.job = saved.get("job", self.job)
+            if self.job.get("status") == "running":
+                self.job.update(status="interrupted", cancellable=False)
+        except (OSError, ValueError, TypeError):
+            return
+
+    def snapshot(self):
+        with self.lock:
+            return copy.deepcopy({"job": self.job, "parameters": self.parameters})
+
+    def start(self, kind, values):
+        if kind not in ("export", "prepare", "import", "handoff"):
+            raise ValueError("Choose export, prepare, or import.")
+        with self.lock:
+            if self.worker and self.worker.is_alive():
+                raise ValueError("A migration task is already running.")
+            parameters = self._parameters(values)
+            operator_plan = self.job.get("result") or self.job.get("operator_plan")
+            if kind == "handoff":
+                from .transfer import destination
+                destination(parameters["ssh_host"], parameters.get("ssh_user"),
+                            parameters.get("ssh_port"), parameters["ssh_directory"])
+                if not parameters.get("archive"):
+                    raise ValueError("Choose a completed private archive before transfer.")
+            if kind == "import":
+                self._require_preview(parameters)
+                parameters["expected_plan_digest"] = self.job["result"]["plan_digest"]
+            self.parameters = parameters
+            self.cancelled.clear()
+            self._new_log(kind)
+            self.job = {"status": "running", "kind": kind, "stage": "starting", "events": [],
+                        "started_at": time.time(), "cancellable": kind != "import",
+                        "log_path": self.log, "can_resume": kind in ("export", "prepare")}
+            if kind == "handoff":
+                self.job["operator_plan"] = operator_plan
+            self._persist()
+            self.worker = threading.Thread(target=self._run, args=(kind, parameters),
+                                           name="slack-cli-migration", daemon=True)
+            self.worker.start()
+
+    def _parameters(self, values):
+        allowed = ("workspace", "scope", "output", "server_url", "team", "archive", "identity_map",
+                   "allow_missing_attachments", "ssh_host", "ssh_user", "ssh_port", "ssh_directory")
+        result = dict(self.parameters)
+        result.update({key: values[key] for key in allowed if key in values})
+        if result["scope"] not in ("dm", "all"):
+            raise ValueError("Choose personal conversations or all available conversations.")
+        result["server_url"] = canonical_origin(result["server_url"])
+        if "allow_missing_attachments" in result and type(result["allow_missing_attachments"]) is not bool:
+            raise ValueError("Choose whether to accept the listed missing files.")
+        for key in ("output", "archive"):
+            if result.get(key):
+                result[key] = str(Path(result[key]).expanduser().absolute())
+        if not re.fullmatch(r"T[A-Z0-9]{6,32}", result["workspace"]):
+            raise ValueError("Enter a Slack workspace ID beginning with T.")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,63}", result["team"]):
+            raise ValueError("Enter the Mattermost team's URL name.")
+        return result
+
+    def _require_preview(self, parameters):
+        if self.job.get("status") != "preview":
+            raise ValueError("Prepare and review the import first.")
+        result = self.job.get("result", {})
+        if result.get("requires_operator") or not result.get("plan_digest"):
+            raise ValueError("This archive needs the managed server operator before import.")
+        binding = ("archive", "server_url", "team", "workspace", "identity_map")
+        if any(parameters.get(key) != self.parameters.get(key) for key in binding):
+            raise ValueError("The import settings changed. Prepare a fresh preview first.")
+
+    def _new_log(self, kind):
+        descriptor, name = tempfile.mkstemp(prefix="slack-cli-" + kind + "-", suffix=".log")
+        os.fchmod(descriptor, 0o600)
+        os.close(descriptor)
+        self.log = name
+
+    def progress(self, event):
+        permitted = ("stage", "status", "message", "completed", "total", "bytes", "channel",
+                     "messages", "files", "downloaded", "unavailable", "resumed", "wait_seconds",
+                     "retry_in_seconds", "completed_files", "total_files", "total_bytes", "profiles",
+                     "channel_id", "custom_emoji", "attempt")
+        cleaned = public_value({key: event[key] for key in permitted if key in event})
+        with self.lock:
+            self.job["stage"] = cleaned.get("stage", self.job["stage"])
+            self.job["progress"] = cleaned
+            self.job["events"] = [*self.job["events"][-39:], cleaned]
+            self._persist()
+            self._log(cleaned)
+
+    def _run(self, kind, parameters):
+        try:
+            if kind == "handoff":
+                self._transfer(parameters)
+                return
+            if kind in ("export", "prepare"):
+                archive = self._source_archive(parameters, export_only=kind == "export")
+                self.parameters["archive"] = str(archive)
+                if kind == "export":
+                    self._finish_export(archive)
+                    return
+            self._import(kind == "import", self.parameters)
+        except Exception as exc:
+            self._failed(exc)
+
+    def _source_archive(self, parameters, *, export_only):
+        from .exporter import export
+        if not export_only and parameters.get("archive"):
+            return Path(parameters["archive"])
+        credential = auth.ensure("slack", workspace=parameters["workspace"], browser=False, store=self.store)
+        output = Path(parameters["output"])
+        token = lambda: auth.token_for("slack", workspace=credential["workspace_id"],
+                                      browser=False, store=self.store)
+        report = export(credential["workspace_id"], parameters["scope"], output, token=token,
+                        progress=self.progress, cancel=self.cancelled, resume=True)
+        with self.lock:
+            self.job["export_report"] = public_value(report)
+            self.job["archive"] = str(output)
+            self.parameters["archive"] = str(output)
+            self._persist()
+        return output
+
+    def _finish_export(self, archive):
+        from .archive_input import inspect_archive
+        summary = inspect_archive(archive)
+        status = "completed" if summary.get("export_state") == "complete" else "completed_with_exceptions"
+        with self.lock:
+            self.job.update(status=status, stage="exported", archive=str(archive), summary=summary,
+                            cancellable=False, can_resume=False)
+            self._persist()
+            self._log({"stage": "exported", "status": status, "messages": summary["messages"]})
+
+    def _import(self, execute, parameters):
+        from .archive_input import inspect_archive
+        from .importer import import_archive
+        archive = Path(parameters["archive"])
+        summary = inspect_archive(archive)
+        credential = auth.ensure("mattermost", origin=parameters["server_url"], browser=False, store=self.store)
+        self.progress({"stage": "importing" if execute else "preview", "message": "Preparing Mattermost import"})
+        with self.lock:
+            self.job["cancellable"] = False
+        result = import_archive(archive, parameters["server_url"], credential["access_token"],
+                                team=parameters["team"], progress=self.progress,
+                                identity_map=parameters.get("identity_map"), execute=execute,
+                                allow_missing_attachments=parameters.get("allow_missing_attachments", False),
+                                expected_plan_digest=parameters.get("expected_plan_digest") if execute else None)
+        if result.get("source_updates") and not result.get("server_command"):
+            result["server_command"] = shlex.join(["sudo", "slack-cli", "server-import", str(archive),
+                                                   "--team", parameters["team"]])
+        with self.lock:
+            status = "completed" if execute else "preview"
+            if execute and (summary.get("unavailable") or result.get("status") == "complete_with_exceptions"):
+                status = "completed_with_exceptions"
+            self.job.update(status=status, stage="imported" if execute else "preview", summary=summary,
+                            result=public_value(result), archive=str(archive), cancellable=False, can_resume=False)
+            self._persist()
+            self._log({"stage": self.job["stage"], "status": status})
+
+    def _transfer(self, parameters):
+        from .transfer import transfer_archive
+        result = transfer_archive(parameters["archive"], host=parameters["ssh_host"],
+                                  user=parameters.get("ssh_user", ""), port=parameters.get("ssh_port"),
+                                  directory=parameters["ssh_directory"], team=parameters["team"],
+                                  progress=self.progress, cancel=self.cancelled)
+        with self.lock:
+            self.job.update(status="transferred", stage="handoff_complete", result=public_value(result),
+                            archive=parameters["archive"], cancellable=False, can_resume=False)
+            self._persist()
+            self._log({"stage": "handoff_complete", "status": "transferred", "bytes": result["bytes"]})
+
+    def _failed(self, exc):
+        cancelled = exc.__class__.__name__ == "ExportCancelled" or self.cancelled.is_set()
+        with self.lock:
+            self.job.update(status="cancelled" if cancelled else "error", cancellable=False,
+                            error=safe_text(exc), error_code=getattr(exc, "code", exc.__class__.__name__),
+                            error_details=safe_error_details(exc))
+            self._persist()
+            self._log({"stage": self.job.get("stage"), "status": self.job["status"],
+                       "error_code": self.job["error_code"], "details": self.job["error_details"]})
+
+    def cancel(self):
+        with self.lock:
+            if not self.job.get("cancellable"):
+                raise ValueError("The server import has started and must finish before another task.")
+            self.cancelled.set()
+            self.job["message"] = "Stopping after the current safe checkpoint."
+            self._persist()
+
+    def new_export(self):
+        with self.lock:
+            if self.worker and self.worker.is_alive():
+                raise ValueError("Finish the current task before starting a new archive.")
+            parent = Path(self.parameters["output"]).parent
+            self.parameters["output"] = str(parent / Path(default_output()).name)
+            self.parameters["archive"] = ""
+            self.parameters.pop("expected_plan_digest", None)
+            self._persist()
+            return copy.deepcopy(self.parameters)
+
+    def _persist(self):
+        descriptor, temporary = tempfile.mkstemp(prefix=".last-job-", dir=self.root)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                json.dump(public_value({"parameters": self.parameters, "job": self.job}), stream, ensure_ascii=False)
+            os.replace(temporary, self.root / "last-job.json")
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+
+    def _log(self, event):
+        if self.log:
+            with open(self.log, "a", encoding="utf-8") as stream:
+                stream.write(json.dumps({"at": time.time(), **event}, ensure_ascii=False) + "\n")

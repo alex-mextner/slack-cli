@@ -1,0 +1,400 @@
+"""ChatApp operator maintenance: stopped-service backup, private import, restore."""
+
+from __future__ import annotations
+from contextlib import contextmanager
+import copy
+import fcntl
+import json
+import os
+from pathlib import Path
+import pwd
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+from .importer import import_archive
+from .migration_common import require, private_directory, save_json
+from .mm_api import Mattermost
+from .operator_auth import declared_owner, owner_session
+
+SERVICE = "chatapp.service"
+TIMER = "chatapp-backup.timer"
+SOCKET = Path("/run/chatapp/local.socket")
+STATE = Path("/persist/var/lib/chatapp")
+CONFIG = STATE / "config/config.json"
+LIMIT = 512 * 1024 * 1024
+
+
+def _systemctl(*arguments, check=True):
+    binary = shutil.which("systemctl") or "/run/current-system/sw/bin/systemctl"
+    return subprocess.run(
+        [binary, *arguments],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=360,
+        check=check,
+    )
+
+
+def _active(name):
+    return _systemctl("is-active", "--quiet", name, check=False).returncode == 0
+
+
+def _notify(progress, stage, message):
+    if progress:
+        progress({"stage": stage, "message": message, "status": "running"})
+
+
+def _runtime():
+    require(_active(SERVICE), "chatapp_service_not_active")
+    pid = int(
+        _systemctl("show", SERVICE, "--property=MainPID", "--value").stdout.strip()
+    )
+    require(pid > 0, "chatapp_service_pid_missing")
+    executable = Path("/proc") / str(pid) / "exe"
+    executable = executable.resolve(strict=True)
+    require(executable.name == "mattermost", "chatapp_unexpected_runtime")
+    upstream = executable.parent.parent
+    require((upstream / "bin/mmctl").is_file(), "chatapp_mmctl_missing")
+    return upstream
+
+
+def _backup_after(stopped_at):
+    latest = STATE / "backups/latest.json"
+    require(
+        latest.exists() and latest.stat().st_mtime >= stopped_at,
+        "chatapp_backup_not_completed",
+    )
+    value = json.loads(latest.read_text())
+    archive = STATE / "backups" / value.get("archive", "")
+    require(
+        archive.is_file() and archive.stat().st_size > 0,
+        "chatapp_backup_archive_missing",
+    )
+    zfs = shutil.which("zfs") or "/run/current-system/sw/bin/zfs"
+    result = subprocess.run(
+        [zfs, "list", "-H", "-t", "snapshot", "-o", "name", value["snapshot"]],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    require(
+        result.stdout.strip() == value["snapshot"], "chatapp_backup_snapshot_missing"
+    )
+    return {key: value[key] for key in ("name", "archive", "snapshot")}
+
+
+@contextmanager
+def _maintenance(progress):
+    timer_active, service_stopped = _active(TIMER), False
+    try:
+        if timer_active:
+            _systemctl("stop", TIMER)
+        _notify(
+            progress,
+            "maintenance",
+            "Stopping ChatApp and creating its consistent backup",
+        )
+        stopped_at = time.time()
+        service_stopped = True
+        _systemctl("stop", SERVICE)
+        require(not _active(SERVICE), "chatapp_service_still_active")
+        yield _backup_after(stopped_at)
+    finally:
+        try:
+            if service_stopped:
+                try:
+                    _notify(progress, "restore", "Starting the managed ChatApp service")
+                finally:
+                    _systemctl("start", SERVICE)
+                    require(_active(SERVICE), "chatapp_service_restore_failed")
+        finally:
+            if timer_active:
+                _systemctl("start", TIMER)
+
+
+@contextmanager
+def _as_user(account):
+    require(threading.active_count() == 1, "server_import_requires_dedicated_process")
+    groups, uid, gid = os.getgroups(), os.geteuid(), os.getegid()
+    try:
+        os.setgroups([])
+        os.setegid(account.pw_gid)
+        os.seteuid(account.pw_uid)
+        yield
+    finally:
+        os.seteuid(uid)
+        os.setegid(gid)
+        os.setgroups(groups)
+
+
+@contextmanager
+def _signal_cleanup():
+    signals = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+    previous = {number: signal.getsignal(number) for number in signals}
+
+    def interrupted(number, frame):
+        raise InterruptedError("server_import_interrupted")
+
+    try:
+        for number in signals:
+            signal.signal(number, interrupted)
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
+def _local_config(source, workspace):
+    value = copy.deepcopy(source)
+    require(
+        not value.get("ClusterSettings", {}).get("Enable"),
+        "chatapp_cluster_import_unsupported",
+    )
+    value["ServiceSettings"].update(
+        SiteURL="http://127.0.0.1:18074",
+        ListenAddress="127.0.0.1:18074",
+        EnableLocalMode=True,
+        LocalModeSocketLocation=str(workspace / "local.socket"),
+    )
+    value["FileSettings"]["MaxFileSize"] = LIMIT
+    value.setdefault("TeamSettings", {})["EnableJoinLeaveMessageByDefault"] = False
+    value.setdefault("EmailSettings", {}).update(
+        SendEmailNotifications=False, SendPushNotifications=False
+    )
+    value.setdefault("LogSettings", {}).update(
+        EnableFile=False,
+        EnableConsole=True,
+        ConsoleLevel="WARN",
+        EnableDiagnostics=False,
+    )
+    return value
+
+
+@contextmanager
+def _server(upstream, source_config, workspace, account):
+    config = workspace / "config.json"
+    save_json(config, _local_config(source_config, workspace))
+    os.chown(config, account.pw_uid, account.pw_gid)
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("MM_", "MMCTL_"))
+    }
+    environment.update(GOMAXPROCS="2", GOMEMLIMIT="768MiB")
+    process = None
+    try:
+        with (workspace / "server.log").open("xb") as log:
+            os.chmod(log.name, 0o600)
+            process = subprocess.Popen(
+                [str(upstream / "bin/mattermost"), "server", "--config", str(config)],
+                cwd=upstream,
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                user=account.pw_uid,
+                group=account.pw_gid,
+                extra_groups=[],
+            )
+            client = Mattermost(
+                "http://127.0.0.1:18074", local_socket=workspace / "local.socket"
+            )
+            _wait_ready(client, process)
+            yield workspace / "local.socket"
+    finally:
+        if process:
+            process.terminate()
+            try:
+                process.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
+        config.unlink(missing_ok=True)
+
+
+def _wait_ready(client, process):
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        require(process.poll() is None, "maintenance_server_exited")
+        try:
+            if client.request("GET", "/system/ping").get("status") == "OK":
+                return
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.25)
+    raise RuntimeError("maintenance_server_readiness_deadline")
+
+
+def _operator_session():
+    environment = _systemctl(
+        "show", SERVICE, "--property=Environment", "--value"
+    ).stdout
+    port, email, password_file = declared_owner(environment)
+    return owner_session(port, email, password_file)
+
+
+def _preflight(
+    archive,
+    team,
+    upstream,
+    client,
+    progress,
+    identity_map,
+    state_dir,
+    execute,
+    allow_missing,
+):
+    preview = import_archive(
+        archive,
+        client.origin,
+        client.token,
+        team=team,
+        local_socket=SOCKET,
+        mmctl_binary=upstream / "bin/mmctl",
+        execute=False,
+        progress=progress,
+        identity_map=identity_map,
+        state_dir=state_dir,
+    )
+    require(
+        preview.get("largest_attachment_bytes", 0) <= LIMIT,
+        "native_file_size_limit",
+        server_limit=LIMIT,
+    )
+    if execute:
+        require(
+            not preview["conflicts"],
+            "destination_conflicts_require_review",
+            count=len(preview["conflicts"]),
+        )
+        require(
+            not preview["missing_attachments"] or allow_missing,
+            "attachment_unavailable",
+            count=preview["missing_attachments"],
+        )
+    return preview
+
+
+def _execute_server(
+    archive, team, upstream, client, progress, identity_map, state_dir, allow_missing
+):
+    source = Path(archive).resolve(strict=True)
+    require(
+        shutil.disk_usage(STATE).free > source.stat().st_size * 3 + 1024 * 1024 * 1024,
+        "server_import_disk_headroom",
+    )
+    account = pwd.getpwnam("chatapp")
+    base = private_directory(state_dir or STATE / "migration-runs")
+    lock = base / "operator.lock"
+    with lock.open("a") as descriptor:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return _run(
+            source,
+            team,
+            progress,
+            identity_map,
+            upstream,
+            base,
+            account,
+            allow_missing,
+            access_token=client.token,
+        )
+
+
+def server_import(
+    archive,
+    team="glide-vc",
+    execute=False,
+    progress=None,
+    identity_map=None,
+    state_dir=None,
+    allow_missing_attachments=False,
+):
+    require(
+        os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() == 0,
+        "server_operator_root_required",
+    )
+    require(SOCKET.is_socket() and CONFIG.is_file(), "managed_chatapp_required")
+    upstream = _runtime()
+    with _operator_session() as client:
+        preview = _preflight(
+            archive,
+            team,
+            upstream,
+            client,
+            progress,
+            identity_map,
+            state_dir,
+            execute,
+            allow_missing_attachments,
+        )
+        if not execute:
+            return preview
+        return _execute_server(
+            archive,
+            team,
+            upstream,
+            client,
+            progress,
+            identity_map,
+            state_dir,
+            allow_missing_attachments,
+        )
+
+
+def _run(
+    source,
+    team,
+    progress,
+    identity_map,
+    upstream,
+    base,
+    account,
+    allow_missing_attachments,
+    access_token=None,
+):
+    workspace = Path(tempfile.mkdtemp(prefix="run-", dir=base))
+    os.chown(workspace, account.pw_uid, account.pw_gid)
+    # The enclosing directory must be traversable by the dedicated service user.
+    os.chown(base, account.pw_uid, account.pw_gid)
+    original = CONFIG.read_bytes()
+    copied = workspace / "source.zip"
+    shutil.copyfile(source, copied)
+    copied.chmod(0o600)
+    os.chown(copied, account.pw_uid, account.pw_gid)
+    mapping = identity_map
+    if isinstance(mapping, (str, Path)):
+        mapping = json.loads(Path(mapping).read_text())
+    try:
+        with _signal_cleanup(), _maintenance(progress) as backup:
+            with _server(
+                upstream, json.loads(original), workspace, account
+            ) as local_socket:
+                with _as_user(account):
+                    receipt = import_archive(
+                        copied,
+                        "http://127.0.0.1:18074",
+                        access_token,
+                        team=team,
+                        local_socket=local_socket,
+                        mmctl_binary=upstream / "bin/mmctl",
+                        execute=True,
+                        progress=progress,
+                        identity_map=mapping,
+                        state_dir=workspace / "import",
+                        allow_missing_attachments=allow_missing_attachments,
+                    )
+            require(CONFIG.read_bytes() == original, "declared_config_changed")
+            receipt.update(
+                backup=backup, public_config_unchanged=True, local_file_limit=LIMIT
+            )
+        receipt.update(service_restored=_active(SERVICE), workspace=str(workspace))
+        save_json(workspace / "operator-receipt.json", receipt)
+        return receipt
+    finally:
+        copied.unlink(missing_ok=True)

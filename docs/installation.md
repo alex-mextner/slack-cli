@@ -1,0 +1,101 @@
+# Install the portable Slack migration utility
+
+The portable release contains the application wheel. The recipient does **not** need access to the private GitHub repository or a separately installed Python, Git, converter, or mmctl.
+
+## Start on Linux or macOS
+
+1. Receive `glide-slack-cli-0.2.0-portable.zip` or the equivalent `.tar.gz` from the project owner. Extract the complete folder.
+2. On macOS, open **Start.command**. On Linux, run **Start.sh**, or open a terminal in the extracted folder and run `sh install.sh`.
+3. The installer checks the bundle, installs its private runtime and dependencies, and opens the migration window.
+
+The installer uses no sudo. It does not change system Python or shell startup files. Its default directory is `~/.local/share/glide-slack-cli`; the installed launcher remains usable after deleting the downloaded bundle. A Linux application-menu entry or a macOS application in `~/Applications` is created. If `~/.local/bin/slack-cli` is occupied by an unrelated command, it is preserved and the installer prints the new command's full path.
+
+A short shell launcher verifies the release and starts the Python installer. If no suitable Python is present, it first downloads the pinned standalone interpreter and verifies its SHA256. Installation ownership checks, locking, dependency setup, upgrades, and launch are implemented in Python. The bootstrap interpreter archive is reused for the permanent private runtime; the system Python is not modified.
+
+The initial bootstrap needs an internet connection to GitHub/Astral and PyPI. Slack and Mattermost also require their normal internet access. Four bootstrap targets are included: Linux glibc on x86_64/ARM64 and macOS on Intel/Apple Silicon. The release pins uv 0.13.15, CPython 3.12.15 build 20261021, and Pillow 13.0.0 by SHA256. Windows is not part of this release's installation path.
+
+## Connect accounts
+
+Use **Войти в Slack** and **Войти в Mattermost**. The browser opens each service's own authorization page and returns to the local migration window. The application never asks the user to extract a browser cookie, paste an access token, or copy a client secret.
+
+The team's public OAuth application IDs are discovered from:
+
+```text
+https://chat.glide.vc/.well-known/glide-slack-cli.json
+```
+
+Use **Получить настройки команды** to refresh them without reinstalling. Local explicit configuration remains authoritative. If one application has not yet been registered, the interface says so and shows the administrator's one-time setup helper. A real application registration and real provider consent must exist before its login button is ready; the utility does not manufacture an authorization.
+
+For another organization, an operator can supply public application IDs through `slack-cli configure` or the setup panel. The shipped Slack manifest enables user-only PKCE, loopback callbacks, and read permissions for history and files. Mattermost uses a public PKCE application. These applications are registered once for the team; each person then authorizes their own account.
+
+## Export and import
+
+The default export is **Мои личные переписки**. **Вся доступная история** includes channels and conversations visible to the signed-in Slack account. Attachments, threads, reactions, authors, and timestamps are included where Slack makes them available.
+
+Choose **Подготовить перенос** to export and inspect the Mattermost plan. An administrator can confirm native import after reviewing the destination, account mapping, and any unavailable files. The matching mmctl version is installed automatically when the native import needs it.
+
+An ordinary Mattermost member receives an operator handoff instead of an administrator action. The archive remains private on the local computer until it is transferred through an authorized route. On the managed server, the existing operator runs:
+
+```sh
+slack-cli server-import /absolute/path/to/slack-archive.zip --team glide-vc
+```
+
+That command previews the import. After reviewing it, the operator runs the same command with `--execute`. Running the utility never grants a member administrator privileges.
+
+## Send an archive through existing SSH access
+
+The wizard can transfer a selected completed ZIP through an existing SSH account or configured host alias. Expand **Передать готовый архив по существующему SSH-доступу**, enter the host, existing account, port, and private server directory, then select **Передать выбранный архив**. No server or user is preset for the recipient.
+
+The same operation is available from the CLI:
+
+```sh
+slack-cli handoff /absolute/path/to/slack-archive.zip \
+  --ssh-host your-existing-server-alias \
+  --remote-dir /absolute/private/slack-migration
+```
+
+Add `--ssh-user EXISTING_USER` and `--ssh-port PORT` when the existing SSH configuration does not provide them. The utility uses the normal SSH agent/keys, strict `known_hosts`, and no agent forwarding. It does not create keys, accept an unknown host, request a password, or change account privileges.
+
+The receiver needs only the existing Linux shell and GNU core utilities; no server Python installation is required for transfer. It creates a private `0700` leaf directory if its parent already exists, writes the archive with `0600` permissions, checks the received byte count and SHA256, and publishes it without overwriting another file. Repeating the same archive verifies the already present file. An interrupted or conflicting transfer does not replace a completed archive.
+
+The receipt gives the actual server path, verified digest, exact operator preview command, and the separate `--execute` command. Transfer itself starts no Mattermost import. A member without authorized SSH access can give the archive and portable utility to their existing operator through the organization's approved private route.
+
+## Reopening the application
+
+Opening the application again safely reopens its existing local window. The utility verifies the private instance record, process identity, and authenticated loopback health before reuse. It never closes another process using the port. If a separate CLI login finds a running wizard, it opens that window and directs the user to the provider's connect button.
+
+## Resume and fresh snapshots
+
+**Продолжить** resumes an unfinished export with the same source account, destination file, and cutoff. **Новая выгрузка** chooses a new unique filename and takes a new snapshot. A completed archive is never silently reused as a new export.
+
+The wizard and CLI display counts, exceptions, and private log paths. Completed-with-exceptions is distinct from complete. Archives and credentials are not written into the source repository.
+
+## Installation options
+
+```sh
+sh install.sh --no-launch
+sh install.sh --install-dir "$HOME/.local/share/glide-slack-cli" --no-launch
+```
+
+For an isolated installation check, add `--no-shortcuts`. Existing exports and account profiles are separate from the installed application. Re-running a newer portable bundle installs a versioned environment and changes the managed launcher only after successful verification.
+
+The portable bundle contains a `SHA256SUMS` file. The project owner also supplies the checksum of the complete release archive. Verify that outer checksum when receiving the release through a new channel.
+
+## Maintainer: build a shareable release
+
+From the reviewed source checkout, run:
+
+```sh
+python3 scripts/build_release.py --output-dir /absolute/private/release-directory
+```
+
+The builder takes a source snapshot, records the exact Git commit and whether the checkout contains uncommitted changes, builds one wheel, embeds verified runtime metadata, and produces ZIP and tar.gz bundles plus their hashes. Release and installed-tool metadata also include the source snapshot digest. A dirty checkout produces a clearly identified candidate; rebuild the final distributable from the reviewed committed source. To include already registered public app IDs as an offline fallback, pass `--public-config /path/to/public-apps.json`. Only public settings matching the deployment schema are accepted. A later public-registry update is picked up by the installed application without unpacking a new release.
+
+Primary references: [uv installation](https://docs.astral.sh/uv/getting-started/installation/), [uv managed Python](https://docs.astral.sh/uv/guides/install-python/), [uv hash-checked requirements](https://docs.astral.sh/uv/pip/compile/), [Slack public-client PKCE](https://docs.slack.dev/authentication/using-pkce/), and [Mattermost OAuth](https://docs.mattermost.com/developers/integrate/apps/authentication/oauth2).
+
+
+## Verification performed
+
+The Linux installer was executed from a fresh private directory, then run again. The pinned Python runtime, Pillow, packaged UI assets, command entry point, and upgrade of the earlier owned uv-tool launcher were checked. A real tiny synthetic SSH transfer through the existing operator account verified size, SHA256, private modes, repeated-transfer identity, and refusal to overwrite a conflicting file; that synthetic fixture was removed. No synthetic posts were imported into the live Mattermost server.
+
+The macOS bootstrap pins, shell branch, and generated launcher were reviewed. No macOS machine was available for a native installation run, so that run is not claimed.

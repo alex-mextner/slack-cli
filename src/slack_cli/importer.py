@@ -1,0 +1,481 @@
+"""Plan, validate, execute and verify native historical Mattermost imports."""
+
+from __future__ import annotations
+import hashlib
+import json
+from pathlib import Path
+import shlex
+from .archive_input import Archive, inspect_archive
+from .import_bundle import write_bundle, validate_native_posts
+from .import_channels import channel_plans
+from .import_identity import resolve_identities, verify_historical_workspaces
+from .import_target import (
+    destination_team,
+    bind_channels,
+    scan_posts,
+    selected_messages,
+    reconcile_users,
+    apply_memberships,
+    verify_channel_workspaces,
+    verify_source_bindings,
+    preflight_memberships,
+)
+from .import_updates import plan_updates, apply_updates
+from .import_verify import verify_import
+from .import_emoji_target import prepare_emoji, verify_emoji
+from .build_info import runtime_identity
+from .migration_common import (
+    require,
+    private_directory,
+    save_json,
+    canonical,
+    digest_file,
+    MigrationError,
+)
+from .mm_api import Mattermost
+from .mmctl import Mmctl, ensure_mmctl
+
+
+def _notify(progress, stage, message, **extra):
+    if progress:
+        progress({"stage": stage, "message": message, "status": "running", **extra})
+
+
+def _operator_plan(archive, server_url, team):
+    return {
+        "status": "requires_operator",
+        "execute": False,
+        "requires_operator": True,
+        "archive": inspect_archive(archive),
+        "server": server_url,
+        "team": team,
+        "message": "Native historical import requires a Mattermost system administrator or the managed server operator.",
+        "server_command": "sudo slack-cli server-import "
+        + shlex.quote(str(Path(archive).absolute()))
+        + " --team "
+        + shlex.quote(team),
+    }
+
+
+def _missing_files(source):
+    return {
+        f["id"]
+        for row in source.messages.values()
+        for f in row.get("files", [])
+        if not source.files.get(f["id"], {}).get("available")
+    }
+
+
+class ImportSession:
+    def __init__(self, source, client, team, identity_map, progress):
+        self.source, self.client, self.team, self.progress = (
+            source,
+            client,
+            team,
+            progress,
+        )
+        self.assets = source.verify_assets(progress)
+        self.emoji = prepare_emoji(client, source)
+        self.users = resolve_identities(source, client.users(), identity_map)
+        self.destination = destination_team(client, team)
+        self.channels = channel_plans(source, self.users, team)
+        bind_channels(client, source, self.users, self.channels, self.destination)
+        self.existing = scan_posts(client, source.workspace, self.channels, progress)
+        if verify_channel_workspaces(
+            client, source, self.users, self.channels, self.destination, self.existing
+        ):
+            self.existing = scan_posts(
+                client, source.workspace, self.channels, progress
+            )
+        verify_historical_workspaces(self.users, self.existing)
+        verify_source_bindings(source, self.users, self.channels, self.existing)
+        self.membership_changes = preflight_memberships(
+            client, self.channels, self.users
+        )
+        validate_native_posts(source, self.users, self.channels, self.existing)
+        self.updates, self.conflicts, self.equivalent = plan_updates(
+            source, self.users, self.channels, self.existing
+        )
+        self.selected = selected_messages(source, self.existing)
+        self.selected.update(self.equivalent)
+        self.config = client.request("GET", "/config/client?format=old")
+
+    def largest_attachment(self):
+        sizes = [
+            item.get("bytes", 0)
+            for item in self.source.files.values()
+            if item.get("available")
+        ]
+        return max(sizes, default=0)
+
+    def channel_preview(self):
+        fields = (
+            "source_id",
+            "kind",
+            "type",
+            "team",
+            "name",
+            "target_id",
+            "legacy_namespace_fallback",
+        )
+        return [
+            {key: channel.get(key) for key in fields}
+            for channel in self.channels.values()
+        ]
+
+    def preview(self):
+        result = {
+            "status": "preview",
+            "execute": False,
+            "server": self.client.origin,
+            "team": self.team,
+            "target_version": self.config.get("Version"),
+            "source_format": self.source.manifest["format_version"],
+            "archive_sha256": self.source.sha256,
+            "workspace_id": self.source.workspace,
+            "messages": len(self.source.messages),
+            "existing_messages": len(self.existing),
+            "messages_to_import": len(self.selected),
+            "conversations": len(self.channels),
+            "new_disabled_accounts": [
+                {k: u[k] for k in ("slack_id", "username", "email", "kind")}
+                for u in self.users.values()
+                if u["new"]
+            ],
+            "identity_map": {uid: u["username"] for uid, u in self.users.items()},
+            "conflicts": self.conflicts[:100],
+            "conflict_count": len(self.conflicts),
+            "conflict_digest": hashlib.sha256(
+                canonical(self.conflicts).encode()
+            ).hexdigest(),
+            "missing_attachments": len(_missing_files(self.source)),
+            "requires_operator": False,
+            "export_state": self.source.export_state,
+            "source_updates": len(self.updates),
+            "representation_equivalent": len(self.equivalent),
+            "updates": [
+                {
+                    key: row[key]
+                    for key in ("key", "post_id", "kind", "before_message_sha256")
+                }
+                for row in self.updates[:100]
+            ],
+            "updates_digest": hashlib.sha256(
+                canonical(self.updates).encode()
+            ).hexdigest(),
+            "assets": self.assets,
+            "emoji": self.emoji,
+            "tool": runtime_identity(),
+            "membership_changes": self.membership_changes,
+            "largest_attachment_bytes": self.largest_attachment(),
+            "channel_plan": self.channel_preview(),
+            "private_group_fallbacks": [
+                {
+                    "channel_id": c["source_id"],
+                    "channel_name": c["name"],
+                    "members": len(c["members"]),
+                }
+                for c in self.channels.values()
+                if c.get("fallback_from_group_dm")
+            ],
+        }
+        result["plan_digest"] = hashlib.sha256(canonical(result).encode()).hexdigest()
+        return result
+
+    def prepare_updates(self, receipt):
+        for conflict in self.conflicts:
+            self.selected.discard((conflict["channel_id"], conflict["ts"]))
+        if self.client.native_socket:
+            self.selected.update(tuple(row["key"]) for row in self.updates)
+            return
+        for update in self.updates:
+            key = tuple(update["key"])
+            self.source.messages[key]["_deferred_update"] = True
+            self.selected.discard(key)
+        if self.updates:
+            receipt["deferred_updates"] = len(self.updates)
+            receipt["server_command"] = _operator_plan(
+                self.source.path, self.client.origin, self.team
+            )["server_command"]
+
+    def prepared_existing(self):
+        result = dict(self.existing)
+        if not self.client.native_socket:
+            return result
+        for update in self.updates:
+            before, after = update["before"], update["after"]
+            result[(self.source.workspace, *update["key"])] = {
+                **before,
+                "message": after["message"],
+                "props": {**before.get("props", {}), **after["props"]},
+            }
+        return result
+
+    def needs_native_import(self):
+        return bool(
+            self.emoji["missing_count"]
+            or self.selected
+            or any(user["new"] for user in self.users.values())
+            or any(not row.get("target_id") for row in self.channels.values())
+        )
+
+    def verify(self):
+        reconcile_users(self.client, self.users)
+        self.destination = destination_team(self.client, self.team)
+        bind_channels(
+            self.client, self.source, self.users, self.channels, self.destination
+        )
+        apply_memberships(self.client, self.channels, self.users, self.destination)
+        posts = scan_posts(
+            self.client, self.source.workspace, self.channels, self.progress
+        )
+        result = verify_import(
+            self.client, self.source, self.users, self.channels, posts, self.progress
+        )
+        result.update(verify_emoji(self.client, self.source))
+        self.source.unchanged()
+        return result
+
+
+def _run_directory(base, source, client, me, team, plan_digest):
+    binding = {
+        "operator_id": me["id"],
+        "team": team,
+        "workspace_id": source.workspace,
+        "archive_sha256": source.sha256,
+        "origin": client.origin,
+        "plan_digest": plan_digest,
+    }
+    key = hashlib.sha256(canonical(binding).encode()).hexdigest()[:24]
+    return private_directory(base / key), binding
+
+
+def _existing_bundle(path):
+    prior = json.loads(path.with_name("bundle.json").read_text())
+    require(prior["sha256"] == digest_file(path), "native_bundle_changed")
+    return prior
+
+
+def _execute(session, me, run, binding, binary, allow_missing):
+    binary = binary or ensure_mmctl(
+        session.config.get("Version", ""), progress=session.progress
+    )
+    client = session.client
+    native = Mmctl(
+        binary,
+        client.origin,
+        client.token,
+        me["username"],
+        client.native_socket,
+        run / "reports",
+    )
+    path = run / "mattermost-import.zip"
+    if path.exists():
+        bundle = _existing_bundle(path)
+    else:
+        _notify(
+            session.progress, "bundle", "Preparing native posts and binary attachments"
+        )
+        bundle = write_bundle(
+            session.source,
+            path,
+            session.users,
+            team=session.team,
+            existing=session.prepared_existing(),
+            allow_missing=allow_missing,
+            selected=session.selected,
+            channels=session.channels,
+            create_team=session.destination is None,
+        )
+        save_json(run / "bundle.json", bundle)
+    maximum = int(session.config.get("MaxFileSize", "52428800"))
+    require(
+        client.native_socket or bundle["bytes"] <= maximum,
+        "native_upload_limit",
+        archive_bytes=bundle["bytes"],
+        server_limit=maximum,
+        action="Run the managed server-import command for the private maintenance import limit.",
+    )
+    before_submit = lambda: (
+        apply_updates(client, session.source, session.updates, session.existing, run)
+        if session.updates and client.native_socket
+        else 0
+    )
+    job = _native_job(
+        client, native, bundle, run, session.progress, binding, before_submit
+    )
+    return {"job": {"id": job["id"], "status": job["status"]}, "bundle": bundle}
+
+
+def _native_job(client, native, bundle, run, progress, binding, before_submit):
+    checkpoint = run / "job.json"
+    prior_job = _checkpoint_job(client, run, bundle)
+    if prior_job is not None:
+        return wait_owned_job(client, prior_job["id"], progress)
+    native.validate(bundle["path"])
+    name = (
+        bundle["path"]
+        if client.native_socket
+        else client.upload(
+            bundle["path"], run / "upload.json", progress, binding=binding
+        )
+    )
+    jobs = client.request("GET", "/jobs/type/import_process?page=0&per_page=100")
+    prior = [
+        job
+        for job in jobs
+        if job.get("data", {}).get("import_file") == name
+        and job["status"] in ("pending", "in_progress", "success")
+    ]
+    require(len(prior) <= 1, "multiple_native_import_jobs")
+    if prior:
+        job = prior[0]
+    else:
+        before_submit()
+        job = _submit_native(client, native, name, run, bundle)
+    save_json(checkpoint, {"id": job["id"], "bundle_sha256": bundle["sha256"]})
+    return wait_owned_job(client, job["id"], progress)
+
+
+def _checkpoint_job(client, run, bundle):
+    checkpoint = run / "job.json"
+    if not checkpoint.exists():
+        return None
+    state = json.loads(checkpoint.read_text())
+    require(state["bundle_sha256"] == bundle["sha256"], "job_checkpoint_mismatch")
+    job = client.request("GET", "/jobs/" + state["id"])
+    if job.get("status") not in ("error", "canceled", "warning"):
+        return job
+    suffix = hashlib.sha256(state["id"].encode()).hexdigest()[:12]
+    save_json(
+        run / ("failed-job-" + suffix + ".json"), {"checkpoint": state, "job": job}
+    )
+    checkpoint.unlink()
+    upload = run / "upload.json"
+    if upload.exists():
+        upload.rename(run / ("failed-upload-" + suffix + ".json"))
+    return None
+
+
+def _submit_native(client, native, name, run, bundle):
+    save_json(
+        run / "submission.json",
+        {"import_file": name, "bundle_sha256": bundle["sha256"]},
+    )
+    try:
+        return native.process(name, local=bool(client.native_socket))
+    except BaseException as original:
+        jobs = client.request("GET", "/jobs/type/import_process?page=0&per_page=100")
+        matches = [
+            job
+            for job in jobs
+            if job.get("data", {}).get("import_file") == name
+            and job["status"] in ("pending", "in_progress", "success")
+        ]
+        require(len(matches) <= 1, "native_import_submission_ambiguous")
+        if matches:
+            job = matches[0]
+            save_json(
+                run / "job.json", {"id": job["id"], "bundle_sha256": bundle["sha256"]}
+            )
+            client.cancel_job(job["id"])
+        raise original
+
+
+def wait_owned_job(client, job_id, progress=None):
+    try:
+        return client.wait_job(job_id, progress)
+    except BaseException as original:
+        try:
+            client.cancel_job(job_id)
+        except BaseException as cancellation:
+            raise MigrationError(
+                "native_import_cancel_failed",
+                job_id=job_id,
+                error=type(cancellation).__name__,
+            ) from original
+        raise
+
+
+def _finish(session, receipt, result, run):
+    verification = session.verify()
+    incomplete = bool(
+        receipt["missing_attachments"]
+        or receipt["conflicts"]
+        or receipt.get("deferred_updates")
+        or session.source.export_state != "complete"
+    )
+    receipt.update(
+        status="complete_with_exceptions" if incomplete else "complete",
+        execute=True,
+        verified_messages=verification["messages"],
+        verification=verification,
+        receipt=str(run / "receipt.json"),
+        **result,
+    )
+    save_json(run / "receipt.json", receipt)
+    if session.progress:
+        session.progress(
+            {
+                "stage": "complete",
+                "message": "Mattermost import verification finished",
+                "status": "done",
+            }
+        )
+    return receipt
+
+
+def import_archive(
+    archive,
+    server_url,
+    access_token=None,
+    team="glide-vc",
+    progress=None,
+    state_dir=None,
+    identity_map=None,
+    execute=True,
+    local_socket=None,
+    mmctl_binary=None,
+    allow_missing_attachments=False,
+    expected_plan_digest=None,
+):
+    client = Mattermost(server_url, access_token, native_socket=local_socket)
+    _notify(progress, "preflight", "Checking Mattermost permissions")
+    me = client.me()
+    if "system_admin" not in me.get("roles", "").split():
+        result = _operator_plan(archive, server_url, team)
+        require(
+            not execute,
+            "mattermost_system_admin_required",
+            server_command=result["server_command"],
+        )
+        return result
+    base = private_directory(
+        state_dir or Path.home() / ".local/state/glide-slack-cli/imports"
+    )
+    with Archive(archive) as source:
+        session = ImportSession(source, client, team, identity_map, progress)
+        receipt = session.preview()
+        run, binding = _run_directory(
+            base, source, client, me, team, receipt["plan_digest"]
+        )
+        save_json(run / "plan.json", receipt)
+        if not execute:
+            return receipt
+        require(
+            expected_plan_digest is None
+            or expected_plan_digest == receipt["plan_digest"],
+            "import_plan_changed",
+        )
+        require(
+            not receipt["missing_attachments"] or allow_missing_attachments,
+            "attachment_unavailable",
+            count=receipt["missing_attachments"],
+        )
+        session.prepare_updates(receipt)
+        result = (
+            _execute(session, me, run, binding, mmctl_binary, allow_missing_attachments)
+            if session.needs_native_import()
+            else {"job": None, "bundle": None}
+        )
+        return _finish(session, receipt, result, run)

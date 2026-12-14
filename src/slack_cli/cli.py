@@ -1,150 +1,173 @@
+"""Friendly command entry point, with private progress journals."""
 from __future__ import annotations
+
 import argparse
-import hashlib
+from importlib.metadata import PackageNotFoundError, version
 import json
 import os
 from pathlib import Path
-import shutil
-import subprocess
 import sys
 import zipfile
-from collections import Counter
 
-PREFIX = 'slack-archive/'
+from .auth_config import DEFAULT_MM_ORIGIN, DEFAULT_WORKSPACE
+from .run_log import RunLog
+from .wizard_jobs import default_output, safe_text, safe_error_details
+
+PREFIX = "slack-archive/"
 MAX_LINE = 16 * 1024 * 1024
 
 
-def digest(path):
-    with open(path, 'rb') as f:
-        h = hashlib.sha256()
-        for block in iter(lambda: f.read(1024 * 1024), b''):
-            h.update(block)
-        return h.hexdigest()
+def installed_version():
+    try:
+        return version("glide-slack-cli")
+    except PackageNotFoundError:
+        return "0.2.0"
 
 
-def converter_dir():
-    path = os.environ.get('SLACK_CLI_CONVERTER_DIR')
-    if not path:
-        raise ValueError('set SLACK_CLI_CONVERTER_DIR to the reviewed chatapp-slack-import source directory')
-    directory = Path(path).resolve(strict=True)
-    for name in ('convert.py', 'render.py', 'support.py'):
-        if not (directory / name).is_file():
-            raise ValueError('incomplete converter directory')
-    return directory
-
-
-def read_json(z, name):
-    info = z.getinfo(PREFIX + name)
-    if info.file_size > MAX_LINE:
-        raise ValueError('oversized metadata')
-    return json.loads(z.read(info))
-
-
-def message_lines(z):
-    info = z.getinfo(PREFIX + 'messages.jsonl')
-    if info.file_size > 1024**3:
-        raise ValueError('oversized message inventory')
-    with z.open(info) as f:
-        while raw := f.readline(MAX_LINE + 1):
-            if len(raw) > MAX_LINE:
-                raise ValueError('oversized message')
-            yield raw
-
-
-def message_inventory(z):
-    counts = Counter()
-    keys, parents = set(), set()
-    replies = 0
-    for raw in message_lines(z):
-        row = json.loads(raw)
-        key = (row['channel_id'], row['ts'])
-        if key in keys:
-            raise ValueError('duplicate source message')
-        keys.add(key)
-        counts[key[0]] += 1
-        if row['is_thread_reply']:
-            replies += 1
-            parents.add((key[0], row['thread_ts']))
-    if parents - keys:
-        raise ValueError('missing thread root')
-    return counts, replies
-
-
-def validate_inventory(m, conv, counts):
-    if sum(counts.values()) != m['message_count']:
-        raise ValueError('message count mismatch')
-    ids = {x['id'] for x in conv}
-    if len(ids) != len(conv) or set(counts) - ids:
-        raise ValueError('conversation inventory mismatch')
-    for x in conv:
-        if counts[x['id']] != x['archive_unique_message_count']:
-            raise ValueError('conversation message count mismatch')
-
-
-def inspect(path):
-    with zipfile.ZipFile(path) as z:
-        for name in ('manifest.json', 'conversations.json', 'users.json', 'messages.jsonl'):
-            if z.namelist().count(PREFIX + name) != 1:
-                raise ValueError('missing or duplicate member: ' + name)
-        m = read_json(z, 'manifest.json')
-        if m.get('format') != 'slack-connector-text-archive' or m.get('format_version') != 1:
-            raise ValueError('unsupported archive')
-        conv = read_json(z, 'conversations.json')
-        counts, replies = message_inventory(z)
-        validate_inventory(m, conv, counts)
-        return {'sha256': digest(path), 'messages': sum(counts.values()), 'replies': replies,
-                'conversations': dict(Counter(x['type'] for x in conv)), 'source': m.get('source'),
-                'binary_attachments_downloaded': m.get('binary_attachments_downloaded', False)}
+class SafeArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error(safe_text(message))
 
 
 def parser():
-    p = argparse.ArgumentParser(prog='slack-cli')
-    p.add_argument('--version', action='version', version='slack-cli 0.1.0')
-    s = p.add_subparsers(dest='command', required=True)
-    a = s.add_parser('inspect', help='validate and summarize a local source ZIP')
-    a.add_argument('archive', type=Path)
-    s.add_parser('convert', help='run installed reviewed full-workspace converter')
-    a = s.add_parser('export', help='export with explicitly authorized Slack user API access')
-    a.add_argument('--workspace', required=True, help='expected Slack workspace ID')
-    a.add_argument('--scope', choices=('all', 'dm'), required=True)
-    a.add_argument('--output', type=Path, required=True, help='new private archive ZIP')
-    a = s.add_parser('dm-import', help='convert personal DM archive to existing-user Mattermost bulk ZIP')
-    a.add_argument('--archive', required=True, type=Path)
-    a.add_argument('--identities', required=True, type=Path)
-    a.add_argument('--output', required=True, type=Path)
-    a.add_argument('--allow-missing-attachments', action='store_true')
-    s.add_parser('manifest', help='print read-only Slack app manifest')
+    p = SafeArgumentParser(prog="slack-cli", description="Export Slack history and attachments; migrate to Mattermost.")
+    p.add_argument("--version", action="version", version="slack-cli " + installed_version())
+    commands = p.add_subparsers(dest="command")
+    _setup_parser(commands)
+    _account_parsers(commands)
+    _export_parser(commands)
+    _import_parsers(commands)
+    _handoff_parser(commands)
+    _utility_parsers(commands)
     return p
 
 
-def full_convert(args):
-    installed = shutil.which('chatapp-slack-import')
-    command = [installed] if installed else [sys.executable, str(converter_dir() / 'convert.py')]
-    return subprocess.call([*command, *args])
+def _setup_parser(commands):
+    p = commands.add_parser("setup", aliases=["wizard"], help="open the friendly migration window (default)")
+    p.add_argument("--no-browser", action="store_true", help="print the private local window link")
+    p.add_argument("--archive", type=Path, help="start with an existing Slack ZIP archive")
+
+
+def _account_parsers(commands):
+    for command in ("login", "logout"):
+        p = commands.add_parser(command, help=command + " a Slack or Mattermost account")
+        p.add_argument("provider", choices=("slack", "mattermost"))
+        p.add_argument("--workspace", default=DEFAULT_WORKSPACE)
+        p.add_argument("--server", default=DEFAULT_MM_ORIGIN)
+        p.add_argument("--no-browser", action="store_true")
+    commands.add_parser("status", help="show connected account identities without credentials")
+    p = commands.add_parser("configure", help="one-time public application registration settings")
+    p.add_argument("--slack-client-id")
+    p.add_argument("--mattermost-client-id")
+    p.add_argument("--workspace", default=DEFAULT_WORKSPACE)
+    p.add_argument("--server", default=DEFAULT_MM_ORIGIN)
+
+
+def _export_parser(commands):
+    p = commands.add_parser("export", help="sign in and save messages, threads, reactions and attachments")
+    p.add_argument("--workspace", default=DEFAULT_WORKSPACE)
+    p.add_argument("--scope", choices=("all", "dm"), default="dm")
+    p.add_argument("--output", type=Path, default=Path(default_output()))
+    p.add_argument("--no-browser", action="store_true", help="require an existing connected account")
+    p.add_argument("--no-resume", action="store_true", help="require a fresh checkpoint and output path")
+    p.add_argument("--allow-partial", action="store_true", help="explicitly package a marked partial archive")
+
+
+def _import_parsers(commands):
+    p = commands.add_parser("import", help="preview and run native Mattermost historical import")
+    p.add_argument("archive", type=Path)
+    p.add_argument("--server", default=DEFAULT_MM_ORIGIN)
+    p.add_argument("--team", default="glide-vc")
+    p.add_argument("--identities", type=Path)
+    p.add_argument("--dry-run", action="store_true", help="only produce the import preview")
+    p.add_argument("--no-browser", action="store_true", help="require an existing connected account")
+    p.add_argument("--allow-missing-attachments", action="store_true")
+    p = commands.add_parser("server-import", help="managed server operator: preview or execute local native import")
+    p.add_argument("archive", type=Path)
+    p.add_argument("--team", default="glide-vc")
+    p.add_argument("--identities", type=Path)
+    p.add_argument("--state-dir", type=Path)
+    p.add_argument("--execute", action="store_true", help="explicitly execute the managed maintenance import")
+    p.add_argument("--allow-missing-attachments", action="store_true")
+
+
+def _handoff_parser(commands):
+    p = commands.add_parser("handoff", help="transfer a private archive using explicitly selected existing SSH access")
+    p.add_argument("archive", type=Path)
+    p.add_argument("--ssh-host", required=True, help="existing host name or SSH configuration alias")
+    p.add_argument("--ssh-user", default="", help="existing SSH user, or use the configured user")
+    p.add_argument("--ssh-port", type=int, help="override the port from SSH configuration")
+    p.add_argument("--remote-dir", required=True, help="absolute private server directory, owned by that SSH user")
+    p.add_argument("--team", default="glide-vc")
+
+
+def _utility_parsers(commands):
+    p = commands.add_parser("inspect", help="validate and summarize a local Slack ZIP archive")
+    p.add_argument("archive", type=Path)
+    p = commands.add_parser("manifest", help="print the public Slack PKCE application manifest")
+    p.add_argument("--output", type=Path, help="write the manifest to a new JSON file")
+    for command in ("convert", "dm-import"):
+        p = commands.add_parser(command, help="offline existing-user DM archive conversion")
+        p.add_argument("--archive", required=True, type=Path)
+        p.add_argument("--identities", required=True, type=Path)
+        p.add_argument("--output", required=True, type=Path)
+        p.add_argument("--allow-missing-attachments", action="store_true")
 
 
 def main(argv=None):
     os.umask(0o077)
-    argv = sys.argv[1:] if argv is None else argv
-    try:
-        if argv and argv[0] == 'convert':
-            return full_convert(argv[1:])
-        ns = parser().parse_args(argv)
-        if ns.command == 'inspect':
-            print(json.dumps(inspect(ns.archive), ensure_ascii=False, indent=2))
-        elif ns.command == 'manifest':
-            from .exporter import manifest
-            print(json.dumps(manifest(), indent=2))
-        elif ns.command == 'export':
-            from .exporter import export
-            export(ns.workspace, ns.scope, ns.output)
-        elif ns.command == 'dm-import':
-            from .direct import convert
-            convert(ns.archive, ns.identities, ns.output, ns.allow_missing_attachments)
-        return 0
-    except (ValueError, OSError, RuntimeError, KeyError, zipfile.BadZipFile) as e:
-        print(f'slack-cli: {e}', file=sys.stderr)
-        return 1
+    argv = list(sys.argv[1:] if argv is None else argv)
+    from .cli_actions import HANDLERS
+    label = argv[0] if argv and argv[0] in HANDLERS else "setup" if not argv else "help"
+    with RunLog(label) as log:
+        try:
+            ns = parser().parse_args(argv or ["setup"])
+            result = HANDLERS[ns.command](ns, log)
+            log.exit_code = result
+            return result
+        except KeyboardInterrupt:
+            print("slack-cli: stopped; unfinished exports retain their checkpoint.", file=sys.stderr)
+            log.exit_code = 130
+            return 130
+        except (ValueError, OSError, RuntimeError, KeyError, TypeError, zipfile.BadZipFile) as exc:
+            log.exit_code = 1
+            details = safe_error_details(exc)
+            log.event("error", code=getattr(exc, "code", exc.__class__.__name__), details=details)
+            if details:
+                print(json.dumps(details, ensure_ascii=False), file=sys.stderr)
+            print("slack-cli: " + safe_text(exc), file=sys.stderr)
+            return 1
 
-if __name__ == '__main__':
+
+# Kept as small source-compatible helpers for earlier archive readers.
+def inspect(path):
+    from .archive_input import inspect_archive
+    return inspect_archive(path)
+
+
+def digest(path):
+    from .migration_common import digest_file
+    return digest_file(path)
+
+
+def converter_dir():
+    return Path(__file__).parent
+
+
+def read_json(archive, name):
+    info = archive.getinfo(PREFIX + name)
+    if info.file_size > MAX_LINE:
+        raise ValueError("oversized metadata")
+    return json.loads(archive.read(info))
+
+
+def message_lines(archive):
+    with archive.open(PREFIX + "messages.jsonl") as stream:
+        while raw := stream.readline(MAX_LINE + 1):
+            if len(raw) > MAX_LINE:
+                raise ValueError("oversized message")
+            yield raw
+
+
+if __name__ == "__main__":
     raise SystemExit(main())
