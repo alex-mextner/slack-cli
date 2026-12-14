@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: migration-${{ github.ref }}
+  group: migration-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 jobs:
   installed-package:
@@ -39,7 +39,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd 'pg_isready -U mattermost -d mattermost'
+          --health-cmd "pg_isready -U mattermost -d mattermost"
           --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -57,11 +57,12 @@ jobs:
           -v /tmp/slack-native-shared:/tmp/slack-native-shared
           -e MM_SQLSETTINGS_DRIVERNAME=postgres
           -e 'MM_SQLSETTINGS_DATASOURCE=postgres://mattermost:disposable-ci-password@127.0.0.1:5432/mattermost?sslmode=disable&connect_timeout=10'
-          -e MM_SERVICESETTINGS_SITEURL=http://127.0.0.1:8065
+          -e MM_SERVICESETTINGS_SITEURL=https://migration.invalid
           -e MM_SERVICESETTINGS_ENABLECUSTOMEMOJI=true
           -e MM_SERVICESETTINGS_ENABLELOCALMODE=true
           -e MM_SERVICESETTINGS_LOCALMODESOCKETLOCATION=/tmp/slack-native-shared/local.socket
           -e MM_SERVICESETTINGS_ENABLEUSERACCESSTOKENS=true
+          -e MM_SERVICESETTINGS_ENABLEOAUTHSERVICEPROVIDER=true
           -e MM_TEAMSETTINGS_ENABLEOPENSERVER=true
           -e MM_TEAMSETTINGS_ENABLEJOINLEAVEMESSAGEBYDEFAULT=false
           -e MM_EMAILSETTINGS_REQUIREEMAILVERIFICATION=false
@@ -76,6 +77,7 @@ jobs:
         run: >-
           sudo env NATIVE_RUN_UID=2000 NATIVE_SHARED_DIR=/tmp/slack-native-shared
           NATIVE_MM_SOCKET=/tmp/slack-native-shared/local.socket
+          NATIVE_MM_DECLARED_ORIGIN=https://migration.invalid
           NATIVE_REPORT_DIR=/tmp/slack-native-shared/artifacts
           /tmp/slack-ci-native/bin/python tests/native_acceptance.py
       - name: Preserve native evidence
@@ -87,10 +89,38 @@ jobs:
             sudo chown -R "$(id -u):$(id -g)" native-artifacts
           fi
           docker logs native-mm > native-artifacts/server.log 2>&1 || true
-      - uses: actions/upload-artifact@c6a3b2bd78b3985e4b2f15397fec357f0fd808de
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: native-mattermost-${{ github.sha }}
           path: native-artifacts/
+          retention-days: 14
+          if-no-files-found: error
+  portable-macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build the exact portable release
+        run: |
+          python3 -m venv "$RUNNER_TEMP/portable-build"
+          "$RUNNER_TEMP/portable-build/bin/pip" install uv==0.13.15
+          PATH="$RUNNER_TEMP/portable-build/bin:$PATH" "$RUNNER_TEMP/portable-build/bin/python" scripts/build_release.py --output-dir "$RUNNER_TEMP/portable-release"
+      - name: Install without system Python and execute native Darwin binaries
+        run: >-
+          "$RUNNER_TEMP/portable-build/bin/python" tests/portable_acceptance.py
+          --archive "$RUNNER_TEMP/portable-release/"*.tar.gz
+          --evidence "$RUNNER_TEMP/portable-evidence"
+          --expected-commit "$GITHUB_SHA"
+      - name: Preserve portable evidence and the tested bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: portable-macos-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/portable-release/
+            ${{ runner.temp }}/portable-evidence/
           retention-days: 14
           if-no-files-found: error
