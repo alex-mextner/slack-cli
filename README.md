@@ -55,7 +55,7 @@ Native historical imports require a Mattermost system administrator. A regular u
 
 The utility prepares a self-contained native ZIP, validates the final native `mmctl` summary, uploads using resumable bounded chunks, starts a native import job, waits for its terminal result, and reads back imported posts. It verifies source keys, author identities, timestamps, thread roots, conversation access, observed reaction actors, and required file bytes. Custom emoji use names scoped to the Slack workspace and original image content; existing global emoji images are preserved. The importer reads back every expected emoji image and verifies its SHA256. Receipts say which dimensions were checked and retain any source exceptions.
 
-A repeat reconciles Slack workspace/channel/timestamp keys against destination posts. Unchanged posts retain their native IDs. Later replies and recovered attachments enrich existing history. Content changes are represented in the preview. The managed maintenance route can update historical content in place with a private before-image journal. A remote import defers those changes and reports them while importing independent new history.
+A repeat reconciles Slack workspace/channel/timestamp keys against destination posts. Destination history uses timestamp-bound cursors, preserving complete groups of posts with the same millisecond timestamp while avoiding moving page offsets. Unchanged posts retain their native IDs. Later replies and recovered attachments enrich existing history. Content changes are represented in the preview. The managed maintenance route can update historical content in place with a private before-image journal. A remote import defers those changes and reports them while importing independent new history.
 
 Missing source attachment bytes block import by default. The window offers an explicit option to accept the documented gaps. The equivalent CLI flag is `--allow-missing-attachments`; its receipt remains marked with exceptions.
 
@@ -69,6 +69,8 @@ sudo /path/to/slack-cli server-import /private/path/slack-personal.zip --execute
 ```
 
 The first command previews without stopping the service. The operator command uses the service’s existing declared owner credential through an ordinary loopback login, validates the administrator identity, and logs that temporary session out when finished. Native mmctl uses the managed local socket; data and image verification use authenticated API routes. Execution validates the source and destination before maintenance, stops the ChatApp service through its managed backup hook, verifies the new database archive and matching filesystem snapshot, and starts an isolated loopback import process. Its private file ceiling is 512 MiB. Notification delivery is disabled in that process. The serving service and its previously active backup timer are restarted in cleanup, including failed imports. The host is never rebooted.
+
+The operator stages a private, root-owned read-only copy of the archive before preview. Preview and execution use those same bytes and the same in-memory identity map. A single service lock covers every state directory, so separate commands cannot overlap maintenance. The temporary source copy is removed during cleanup; the server runtime directory needs free space for that copy. Import working files and receipts are written as the dedicated ChatApp service user.
 
 The public upload configuration is preserved. This path handles archives larger than the public upload limit without changing that public limit. An individual source file larger than the private maintenance ceiling is a reported limitation, not silently truncated data.
 
@@ -109,6 +111,8 @@ Every CLI command prints a private temporary log path at startup and completion.
 ## Validation and provenance
 
 CI installs the built package in a clean environment and runs the regression suite. A separate disposable native Mattermost 12.1.1/PostgreSQL 17 acceptance job checks initial import, attachment hashes, custom emoji, exact private/direct access, disabled historical accounts, repeat identity stability, a later thread reply, an in-place source edit through the native local socket, unchanged file IDs and passwords, and an administrator importing a direct conversation they do not belong to.
+
+The browser layout is captured from the synthetic acceptance fixture: [desktop setup](docs/screenshots/setup-desktop.png) and [mobile setup](docs/screenshots/setup-mobile.png). These screenshots contain synthetic accounts and archive names.
 
 The Slack Markdown renderer and managed maintenance design preserve behavior from the earlier reviewed `chatapp-slack-import` package in Glide infrastructure. They are packaged here with regression coverage. Runtime operation does not depend on that checkout.
 

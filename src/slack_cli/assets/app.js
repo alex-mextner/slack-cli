@@ -10,7 +10,8 @@ let latest = null;
 let initialized = false;
 let setupLoaded = false;
 let polling = false;
-let acceptedArchive = null;
+let selectionId = null;
+let statusEpoch = 0;
 let renderedIdentityDigest = null;
 const stages = {
   starting:"Starting", inventory:"Finding available conversations", members:"Checking members",
@@ -40,9 +41,15 @@ async function api(path, data) {
   return value;
 }
 function showFlash(message, error=false) {
-  $("flash").hidden=false;
-  $("flash").textContent=message;
-  $("flash").className="notice"+(error?" error":"");
+  const node=$("flash");
+  const changed=node.hidden||node.textContent!==message;
+  node.hidden=false;node.textContent=message;
+  node.className="notice"+(error?" error":"");
+  const editing=document.activeElement?.matches("input,textarea,select,[contenteditable='true']");
+  if (changed&&!editing) {
+    node.scrollIntoView({behavior:"smooth",block:"center"});
+    node.focus({preventScroll:true});
+  }
 }
 function renderNotice(id, message) {
   const node=$(id);
@@ -53,6 +60,7 @@ function fields(strict=false) {
   const raw = $("identity-map").value.trim();
   const result = {
     scope:document.querySelector('input[name="scope"]:checked').value,
+    source:document.querySelector('input[name="source"]:checked').value,selection_id:selectionId,
     output:$("output").value.trim(),archive:$("archive").value.trim(),
     workspace:$("workspace").value.trim(),server_url:$("server-url").value.trim(),
     team:$("team").value.trim(),
@@ -69,14 +77,43 @@ function fields(strict=false) {
 function rememberFields() {
   try { sessionStorage.setItem("glide-fields",JSON.stringify(fields())); } catch (_) {}
 }
+function applySourceFields(value) {
+  for (const id of ["output","archive"]) if (value[id]!==undefined) $(id).value=value[id]||"";
+  if (value.selection_id!==undefined) selectionId=value.selection_id;
+  const source=value.source==="archive"?"archive":"slack";
+  $("source-"+source).checked=true;
+  const scope=value.scope==="all"?"all":"dm";
+  document.querySelector('input[name="scope"][value="'+scope+'"]').checked=true;
+}
 function applyFields(value) {
-  const mapping={output:"output",archive:"archive",workspace:"workspace",server_url:"server-url",team:"team",
+  applySourceFields(value);
+  const mapping={workspace:"workspace",server_url:"server-url",team:"team",
     ssh_host:"ssh-host",ssh_user:"ssh-user",ssh_port:"ssh-port",ssh_directory:"ssh-directory"};
   for (const [key,id] of Object.entries(mapping)) if (value[key]!==undefined) $(id).value=value[key]??"";
-  const radio=document.querySelector('input[name="scope"][value="'+(value.scope==="all"?"all":"dm")+'"]');
-  radio.checked=true;
   if (value.identity_map) $("identity-map").value=JSON.stringify(value.identity_map,null,2);
   $("allow-missing").checked=!!value.allow_missing_attachments;
+}
+function restoreFields() {
+  let saved={};try {saved=JSON.parse(sessionStorage.getItem("glide-fields")||"{}");} catch (_) {}
+  if (!latest.parameters.selection_id || saved.selection_id!==latest.parameters.selection_id) {
+    for (const key of ["source","scope","archive","output","selection_id"]) delete saved[key];
+  }
+  applyFields({...latest.parameters,...saved});
+}
+function syncSourceFields() {
+  if (selectionId===latest.parameters.selection_id) return;
+  applySourceFields(latest.parameters);rememberFields();
+}
+function renderSourceControls(busy) {
+  const archived=$("source-archive").checked;
+  $("archive-source").hidden=!archived;
+  $("scope-settings").hidden=archived;
+  $("scope-settings").disabled=archived||busy;
+  $("archive").disabled=busy;
+  $("output").disabled=archived||busy;
+  for (const node of document.querySelectorAll('input[name="source"]')) node.disabled=busy;
+  $("export").hidden=archived;
+  $("prepare").textContent=archived?"Review selected archive →":"Prepare migration →";
 }
 function profile(provider) {
   const values=fields();
@@ -107,10 +144,12 @@ function renderAccounts() {
     $("setup-panel").open=true;
     loadSetup().catch(error=>showFlash(error.message,true));
   }
+  renderSourceControls(busy);
   $("export").disabled=!profile("slack") || busy;
-  const hasSource=profile("slack") || $("archive").value.trim();
+  const archived=$("source-archive").checked;
+  const hasSource=archived?$("archive").value.trim():profile("slack");
   $("prepare").disabled=!hasSource || !profile("mattermost") || busy;
-  $("handoff").disabled=busy||!$("archive").value.trim()||!$("ssh-host").value.trim()||!$("ssh-directory").value.trim();
+  $("handoff").disabled=busy||!archived||!$("archive").value.trim()||!$("ssh-host").value.trim()||!$("ssh-directory").value.trim();
 }
 async function loadSetup() {
   const setup=await api("/api/setup");
@@ -152,11 +191,6 @@ function renderIdentityReview(result, preview) {
   $("identity-rows").replaceChildren(...Object.entries(result.identity_map||{}).map(identityRow));
   renderedIdentityDigest=result.plan_digest;
 }
-function acceptArchive(job) {
-  const finished=["preview","completed","completed_with_exceptions","error"].includes(job.status);
-  if (!job.archive || acceptedArchive===job.archive || !finished) return;
-  $("archive").value=job.archive;acceptedArchive=job.archive;rememberFields();
-}
 function operatorResult(job) {
   return job.result || job.operator_plan || job.error_details || {};
 }
@@ -186,9 +220,33 @@ function renderFallbacks(result, preview) {
   $("source-update-note").textContent="Previously imported messages with changes: "+updates+
     ". A server operator must apply these updates; regular import reports them as deferred.";
 }
+function membershipRow(item, team=false) {
+  const row=document.createElement("li");
+  const target=team?(item.team_name||item.team||item.team_id):(item.channel_name||item.channel_id);
+  row.textContent=(team?"Team ":"Channel #")+(target||"selected team")+" — "+(item.username||item.user_id);
+  return row;
+}
+function renderMemberships(result, preview) {
+  const plan=result.membership_plan;
+  $("membership-plan").hidden=!preview||!plan;
+  if (!preview||!plan) return;
+  const members=plan.memberships||[],teams=plan.team_memberships||[];
+  const changes=result.membership_changes??members.length+teams.length;
+  const notices=(plan.expected_notices||[]).length;
+  const changeLabel=changes===1?" membership.":" memberships.";
+  const noticeLabel=notices===1?" standard membership notice.":" standard membership notices.";
+  $("membership-count").textContent=changes?
+    "Import will add "+changes+changeLabel+" Mattermost will create "+notices+noticeLabel+
+      " These system messages remain visible in the affected channels.":
+    "Memberships already match this archive. No membership changes or new membership notices are expected.";
+  $("membership-details").hidden=!changes;
+  $("membership-list").replaceChildren(...members.map(item=>membershipRow(item)),
+    ...teams.map(item=>membershipRow(item,true)));
+}
 function renderPreview(job) {
   const result=operatorResult(job);
-  const preview=job.status==="preview";
+  const preview=job.status==="preview" && $("source-archive").checked &&
+    $("archive").value.trim()===latest.parameters.archive;
   const operator=preview&&!!result.requires_operator;
   const conflicts=(result.conflicts||[]).length;
   const missing=result.missing_attachments||0;
@@ -197,13 +255,13 @@ function renderPreview(job) {
   $("import-review").hidden=!preview||operator;
   renderOperator(job,result);
   renderFallbacks(result,preview);
+  renderMemberships(result,preview);
   $("missing-files-choice").hidden=!preview||operator||!missing;
   $("review-accounts").textContent="New archive profiles (sign-in disabled): "+(result.new_disabled_accounts||[]).length+
     ". Messages already imported: "+(result.existing_messages||0)+".";
   renderIdentityReview(result,preview);
   renderNotice("preview-warning", conflicts&&preview ? "Changes found in previously imported messages: "+conflicts+
     ". An operator must review them before continuing." : "");
-  acceptArchive(job);
 }
 function renderProgressBar(event, active) {
   const total=event.total??event.total_files;
@@ -289,14 +347,15 @@ function renderJob() {
 }
 async function refresh() {
   if (polling) return;polling=true;
+  const epoch=statusEpoch;
   try {
-    latest=await api("/api/status");
+    const state=await api("/api/status");
+    if (epoch!==statusEpoch) return;
+    latest=state;
     $("connection-error").hidden=true;
     if (!initialized) {
-      let saved={};try {saved=JSON.parse(sessionStorage.getItem("glide-fields")||"{}");} catch (_) {}
-      applyFields({...latest.parameters,...saved});
-      initialized=true;
-    }
+      restoreFields();initialized=true;
+    } else {syncSourceFields();}
     renderAccounts();renderJob();
     renderNotice("login-error", latest.login_error||"");
   } catch (error) {
@@ -321,10 +380,24 @@ async function configure(provider) {
     await refresh();
   } catch (error) {showFlash(error.message,true);}
 }
+async function startValues(kind) {
+  const values=fields(true);
+  const fresh=["export","prepare"].includes(kind)&&values.source==="slack"&&
+    latest.parameters.source==="archive"&&values.output===latest.parameters.output;
+  if (fresh) {
+    const state=await api("/api/new-export",{});
+    latest={...latest,...state};
+    Object.assign(values,{output:state.parameters.output,archive:"",selection_id:state.parameters.selection_id});
+    applySourceFields(values);rememberFields();
+  }
+  if (values.source==="slack") values.archive="";
+  return values;
+}
 async function start(kind) {
+  statusEpoch+=1;
   try {
     rememberFields();$("flash").hidden=true;
-    await api("/api/start",{...fields(true),kind});
+    await api("/api/start",{...await startValues(kind),kind});
     await refresh();$("progress-card").scrollIntoView({behavior:"smooth",block:"start"});
   } catch (error) {showFlash(error.message,true);}
 }
@@ -348,8 +421,12 @@ $("execute-import").addEventListener("click",()=>start("import"));
 $("resume").addEventListener("click",()=>{applyFields(latest.parameters);start(latest.job.kind||"export");});
 $("cancel").addEventListener("click",async()=>{try{await api("/api/cancel",{});await refresh();}catch(error){showFlash(error.message,true);}});
 $("new-export").addEventListener("click",async()=>{
-  try {const value=await api("/api/new-export",{});applyFields(value.parameters);rememberFields();$("history-heading").scrollIntoView({behavior:"smooth",block:"start"});showFlash("Choose the history and start a new export.");}
-  catch(error){showFlash(error.message,true);}
+  statusEpoch+=1;
+  try {
+    const state=await api("/api/new-export",{});
+    latest={...latest,...state};applySourceFields(state.parameters);rememberFields();
+    renderAccounts();renderJob();showFlash("Choose the history and start a new export.");
+  } catch(error){showFlash(error.message,true);}
 });
 for (const node of document.querySelectorAll("input,textarea")) node.addEventListener("change",()=>{
   rememberFields();if(latest) {renderAccounts();renderPreview(latest.job);}

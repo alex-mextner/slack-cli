@@ -26,6 +26,7 @@ class WizardHTTPTests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=2)
+        self.app.launch_files.close()
         self.tmp.cleanup()
 
     def request(self, path, *, method="GET", headers=None, body=None):
@@ -67,6 +68,15 @@ class WizardHTTPTests(unittest.TestCase):
         headers=dict(self.authenticated(),Origin="https://evil.example")
         self.assertEqual(self.request("/api/logout",method="POST",headers=headers,
                                      body=json.dumps({"provider":"slack"}))[0],403)
+
+    def test_private_launch_creation_requires_same_origin_bearer(self):
+        self.assertEqual(self.request("/api/launch", method="POST", body="{}")[0], 403)
+        headers = dict(self.authenticated(), Origin="https://elsewhere.example")
+        self.assertEqual(self.request("/api/launch", method="POST", body="{}", headers=headers)[0], 403)
+        status, _, body = self.request("/api/launch", method="POST", body="{}", headers=self.authenticated())
+        self.assertEqual(status, 200)
+        self.assertNotIn(self.app.secret.encode(), body)
+        self.assertTrue(json.loads(body)["launch_uri"].startswith("file:///"))
 
     def test_path_traversal_not_served(self):
         self.assertEqual(self.request("/../profiles/profiles.json")[0],404)

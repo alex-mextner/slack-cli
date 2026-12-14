@@ -165,21 +165,23 @@ def bind_channels(client, archive, users, plans, team):
     return plans
 
 
+def _scan_progress(progress, completed, total, posts):
+    if progress:
+        message = "Checking existing Mattermost history"
+        if posts:
+            message += f" ({posts:,} posts read in the current conversation)"
+        progress({"stage": "reconcile", "message": message, "completed": completed,
+                  "total": total, "posts_checked": posts, "status": "running"})
+
+
 def scan_posts(client, workspace, plans, progress=None):
     result = {}
     targets = {p["target_id"] for p in plans.values() if p.get("target_id")}
     for index, cid in enumerate(sorted(targets)):
-        if progress:
-            progress(
-                {
-                    "stage": "reconcile",
-                    "message": "Checking existing Mattermost history",
-                    "completed": index,
-                    "total": len(targets),
-                    "status": "running",
-                }
-            )
-        for post in client.posts(cid):
+        _scan_progress(progress, index, len(targets), 0)
+        for count, post in enumerate(client.posts(cid), 1):
+            if count % 1000 == 0:
+                _scan_progress(progress, index, len(targets), count)
             source = post.get("props", {}).get("chatapp_slack_import", {})
             if source.get("workspace_id") != workspace:
                 continue

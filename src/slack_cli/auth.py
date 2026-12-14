@@ -14,14 +14,12 @@ from .auth_store import ProfileStore
 
 
 def _route_existing_login(store, provider, open_browser):
-    from .wizard_instance import existing_instance, instance_url
+    from .wizard_instance import existing_instance, request_launch
+    from .wizard_launch import open_window
     running = existing_instance(store)
     if not running:
         return
-    if open_browser:
-        webbrowser.open(instance_url(running), new=0)
-    else:
-        print(instance_url(running), file=sys.stderr)
+    open_window(request_launch(running), open_browser)
     raise AuthError("The migration window is already open. Connect " + provider + " there, then retry this command.",
                     code="wizard_already_open")
 

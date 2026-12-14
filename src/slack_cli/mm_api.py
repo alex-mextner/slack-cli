@@ -10,6 +10,7 @@ import time
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
+from .mm_posts import iter_posts
 from .migration_common import MigrationError, require
 
 
@@ -180,25 +181,7 @@ class Mattermost:
         return list(self.pages("/channels/" + quote(cid, safe="") + "/members"))
 
     def posts(self, cid):
-        page, seen = 0, set()
-        while True:
-            payload = self.request(
-                "GET",
-                "/channels/"
-                + quote(cid, safe="")
-                + "/posts?"
-                + urlencode({"page": page, "per_page": 200}),
-            )
-            order = payload.get("order", [])
-            if not order:
-                break
-            require(not seen.intersection(order), "mattermost_posts_repeated_page")
-            seen.update(order)
-            for pid in order:
-                yield payload["posts"][pid]
-            if len(order) < 200:
-                break
-            page += 1
+        yield from iter_posts(self, cid)
 
     def upload(self, path, checkpoint, progress=None, binding=None):
         from .mm_upload import upload

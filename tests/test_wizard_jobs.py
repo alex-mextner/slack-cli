@@ -14,7 +14,7 @@ class WizardJobTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory(prefix="slack-cli-jobs-test-")
         self.root=Path(self.tmp.name)
         self.jobs=MigrationJobs(ProfileStore(self.root/"profiles"),root=self.root/"jobs")
-        self.jobs.parameters.update(archive=str(self.root/"source.zip"),workspace="TEXAMPLE1",
+        self.jobs.parameters.update(archive=str(self.root/"source.zip"),source="archive",workspace="TEXAMPLE1",
                                     output=str(self.root/"new.zip"))
         self.jobs.job={"status":"preview","result":{"status":"preview","plan_digest":"reviewed-plan"}}
 
@@ -78,7 +78,7 @@ class WizardJobTests(unittest.TestCase):
         with patch("slack_cli.exporter.export",side_effect=exported), patch(
                 "slack_cli.archive_input.inspect_archive",return_value=summary), patch(
                 "slack_cli.auth.ensure",side_effect=[credential,AuthError("Connect Mattermost again")]):
-            self.jobs.start("prepare",{"archive":""})
+            self.jobs.start("prepare",{"archive":"","source":"slack"})
             self.jobs.worker.join(timeout=5)
         state=self.jobs.snapshot()
         self.assertEqual(state["job"]["status"],"error")

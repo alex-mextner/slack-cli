@@ -121,8 +121,22 @@ def existing_instance(store, *, expected_origin=LOCAL_ORIGIN, probe=probe_instan
     return record
 
 
-def instance_url(record):
-    return record["origin"] + "/#" + record["session_secret"]
+def request_launch(record):
+    parsed = urlsplit(record["origin"])
+    connection = http.client.HTTPConnection("127.0.0.1", parsed.port, timeout=3)
+    headers = {"Host": parsed.netloc, "Origin": record["origin"], "Content-Type": "application/json",
+               "Authorization": "Bearer " + record["session_secret"]}
+    try:
+        connection.request("POST", "/api/launch", body="{}", headers=headers)
+        response = connection.getresponse()
+        body = response.read(8193)
+        if response.status != 200 or len(body) > 8192:
+            raise ValueError("launch refused")
+        return json.loads(body)["launch_uri"]
+    except (OSError, ValueError, KeyError, http.client.HTTPException) as exc:
+        raise AuthError("The running migration window could not be reopened. Close it and run setup again.") from exc
+    finally:
+        connection.close()
 
 
 def remove_instance(app):

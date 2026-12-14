@@ -27,6 +27,7 @@ class ExistingWizardTests(unittest.TestCase):
 
     def tearDown(self):
         self.server.shutdown();self.server.server_close();self.worker.join(timeout=2)
+        self.app.launch_files.close()
         self.tmp.cleanup()
 
     def test_authenticated_health_confirms_owned_instance(self):

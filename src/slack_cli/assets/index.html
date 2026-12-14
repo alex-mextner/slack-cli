@@ -17,7 +17,7 @@
       <p class="lead">Messages, threads, reactions, and attachments in one archive. <br>Connect your accounts, export your history, and review the migration.</p>
     </section>
     <div id="connection-error" class="notice error" role="alert" hidden></div>
-    <div id="flash" class="notice" role="status" hidden></div>
+    <div id="flash" class="notice" role="status" tabindex="-1" hidden></div>
     <section class="card" aria-labelledby="accounts-heading">
       <div class="section-heading"><span class="step">1</span><h2 id="accounts-heading">Connect your accounts</h2></div>
       <div class="accounts">
@@ -55,7 +55,15 @@
     </section>
     <section class="card" aria-labelledby="history-heading">
       <div class="section-heading"><span class="step">2</span><h2 id="history-heading">Choose your history</h2></div>
-      <fieldset class="scope-options"><legend class="sr-only">What to export</legend>
+      <fieldset class="scope-options"><legend class="sr-only">History source</legend>
+        <label class="scope-option"><input id="source-slack" type="radio" name="source" value="slack" checked><span><strong>Export from Slack</strong><small>Save a fresh copy of your accessible history</small></span></label>
+        <label class="scope-option"><input id="source-archive" type="radio" name="source" value="archive"><span><strong>Use a saved archive</strong><small>Review or transfer one specific ZIP file</small></span></label>
+      </fieldset>
+      <div id="archive-source" hidden>
+        <label>Selected ZIP archive<input id="archive" autocomplete="off" spellcheck="false" placeholder="/path/to/slack-archive.zip"></label>
+        <p class="hint">This ZIP determines the conversations and dates to import. Choose Export from Slack to select different history.</p>
+      </div>
+      <fieldset id="scope-settings" class="scope-options"><legend class="sr-only">What to export</legend>
         <label class="scope-option"><input type="radio" name="scope" value="dm" checked><span><strong>My direct messages</strong><small>Direct and group messages you participate in</small></span></label>
         <label class="scope-option"><input type="radio" name="scope" value="all"><span><strong>All accessible history</strong><small>Channels and direct messages accessible to your account</small></span></label>
       </fieldset>
@@ -63,7 +71,6 @@
       <details class="advanced"><summary>Archive, server, and advanced settings</summary>
         <div class="field-grid">
           <label class="wide">Save a new archive<input id="output" autocomplete="off" spellcheck="false"></label>
-          <label class="wide">Or use an existing ZIP archive<input id="archive" autocomplete="off" spellcheck="false" placeholder="Path to an existing archive — optional"></label>
           <label>Slack Workspace ID<input id="workspace" autocomplete="off" spellcheck="false"></label>
           <label>Mattermost address<input id="server-url" type="url" autocomplete="url" spellcheck="false"></label>
           <label>Mattermost team<input id="team" autocomplete="off" spellcheck="false"></label>
@@ -96,6 +103,7 @@
       <div id="import-review" class="notice" hidden><strong>Archive prepared. Review the account and server.</strong><p id="review-target"></p><p id="review-accounts"></p><p>Import preserves authors, timestamps, threads, and available files. Once started, the server job must finish.</p></div>
       <div id="preview-warning" class="notice error" role="status" hidden></div>
       <div id="operator-panel" class="notice" hidden><strong id="operator-heading">Archive ready for the server operator</strong><p id="operator-description"></p><p>On the server, the operator previews the import using the archive path on that server:</p><pre id="operator-command"></pre><p>After reviewing the preview, the operator adds <code>--execute</code>. Your account does not need additional permissions.</p></div>
+      <section id="membership-plan" class="notice" hidden><strong>Membership changes</strong><p id="membership-count"></p><details id="membership-details"><summary>Affected members and channels</summary><ul id="membership-list"></ul></details></section>
       <div id="private-group-note" class="notice" hidden><p id="private-group-count"></p><ul id="private-group-list"></ul></div>
       <p id="source-update-note" class="notice" hidden></p>
       <label id="missing-files-choice" class="missing-choice" hidden><input id="allow-missing" type="checkbox"><span>I reviewed the unavailable attachments and allow the available history to be imported with an explicit exception report.</span></label>

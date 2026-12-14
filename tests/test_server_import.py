@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext, redirect_stderr
+import hashlib
 import io
 import json
 import os
@@ -79,6 +80,11 @@ class ServerImportFailures(unittest.TestCase):
         with patch.object(maintenance.os, "geteuid", return_value=0), \
              patch.object(maintenance, "SOCKET", socket), patch.object(maintenance, "CONFIG", self.config), \
              patch.object(maintenance, "_runtime", return_value=self.root), \
+             patch.object(maintenance.pwd, "getpwnam", return_value=self.account), \
+             patch.object(maintenance, "service_lock", return_value=nullcontext(self.root)), \
+             patch.object(maintenance, "staged_archive", return_value=nullcontext(SimpleNamespace(
+                 path=self.archive, directory=self.root,
+                 sha256=hashlib.sha256(self.archive.read_bytes()).hexdigest()))), \
              patch.object(maintenance, "_operator_session", return_value=nullcontext(
                  SimpleNamespace(origin="http://127.0.0.1:8065", token="synthetic"))), \
              patch.object(maintenance, "import_archive", source), \
@@ -135,6 +141,7 @@ class ServerImportFailures(unittest.TestCase):
     def test_native_client_install_failure_precedes_all_service_actions(self):
         with self.patch_services(), patch.object(maintenance, "CONFIG", self.config), \
              patch.object(maintenance.os, "chown"), \
+             patch.object(maintenance, "_as_user", return_value=nullcontext()), \
              patch.object(maintenance, "_native_client", side_effect=OSError("client unavailable")):
             with self.assertRaisesRegex(OSError, "client unavailable"):
                 maintenance._run(self.archive, "glide-vc", None, None, self.root,

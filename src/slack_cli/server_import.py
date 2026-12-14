@@ -3,7 +3,6 @@
 from __future__ import annotations
 from contextlib import contextmanager
 import copy
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -19,6 +18,7 @@ from .migration_common import require, private_directory, save_json
 from .mm_api import Mattermost
 from .mmctl import ensure_mmctl
 from .operator_auth import declared_owner, declared_origin, owner_session, borrowed_session
+from .operator_staging import service_lock, staged_archive
 
 SERVICE = "chatapp.service"
 TIMER = "chatapp-backup.timer"
@@ -179,8 +179,6 @@ def _local_config(source, workspace):
 @contextmanager
 def _server(upstream, source_config, workspace, account):
     config = workspace / "config.json"
-    save_json(config, _local_config(source_config, workspace))
-    os.chown(config, account.pw_uid, account.pw_gid)
     environment = {
         key: value
         for key, value in os.environ.items()
@@ -189,8 +187,11 @@ def _server(upstream, source_config, workspace, account):
     environment.update(GOMAXPROCS="2", GOMEMLIMIT="768MiB")
     process = None
     try:
-        with (workspace / "server.log").open("xb") as log:
-            os.chmod(log.name, 0o600)
+        with _as_user(account):
+            save_json(config, _local_config(source_config, workspace))
+            descriptor = os.open(workspace / "server.log", os.O_WRONLY | os.O_CREAT
+                                 | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "wb") as log:
             process = subprocess.Popen(
                 [str(upstream / "bin/mattermost"), "server", "--config", str(config)],
                 cwd=upstream,
@@ -215,7 +216,8 @@ def _server(upstream, source_config, workspace, account):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=10)
-        config.unlink(missing_ok=True)
+        with _as_user(account):
+            config.unlink(missing_ok=True)
 
 
 def _wait_ready(client, process):
@@ -286,28 +288,38 @@ def _preflight(
 def _execute_server(
     archive, team, upstream, client, progress, identity_map, state_dir, allow_missing, target_version
 ):
-    source = Path(archive).resolve(strict=True)
+    source = Path(archive)
     require(
         shutil.disk_usage(STATE).free > source.stat().st_size * 3 + 1024 * 1024 * 1024,
         "server_import_disk_headroom",
     )
     account = pwd.getpwnam("chatapp")
-    base = private_directory(state_dir or STATE / "migration-runs")
-    lock = base / "operator.lock"
-    with lock.open("a") as descriptor:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return _run(
-            source,
-            team,
-            progress,
-            identity_map,
-            upstream,
-            base,
-            account,
-            allow_missing,
-            access_token=client.token,
-            target_version=target_version,
-        )
+    base = Path(state_dir) if state_dir else STATE / "migration-runs"
+    return _run(source, team, progress, identity_map, upstream, base, account,
+                allow_missing, access_token=client.token, target_version=target_version)
+
+
+def _identity_mapping(value):
+    if isinstance(value, (str, Path)):
+        path = Path(value)
+        require(path.stat().st_size <= 1024 * 1024, "identity_map_too_large")
+        value = json.loads(path.read_text())
+    require(value is None or isinstance(value, (dict, list)), "invalid_identity_map")
+    return copy.deepcopy(value)
+
+
+def _staged_import(staged, team, execute, progress, identity_map, state_dir,
+                   allow_missing, operator_credential):
+    upstream = _runtime()
+    session = _operator_session(operator_credential) if operator_credential is not None else _operator_session()
+    with session as client:
+        preview = _preflight(staged.path, team, upstream, client, progress, identity_map,
+                             staged.directory / "preview", execute, allow_missing)
+        require(preview["archive_sha256"] == staged.sha256, "operator_archive_changed")
+        if not execute:
+            return preview
+        return _execute_server(staged.path, team, upstream, client, progress, identity_map,
+                               state_dir, allow_missing, preview["target_version"])
 
 
 def server_import(
@@ -324,34 +336,13 @@ def server_import(
         os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() == 0,
         "server_operator_root_required",
     )
-    require(SOCKET.is_socket() and CONFIG.is_file(), "managed_chatapp_required")
-    upstream = _runtime()
-    session = _operator_session(operator_credential) if operator_credential is not None else _operator_session()
-    with session as client:
-        preview = _preflight(
-            archive,
-            team,
-            upstream,
-            client,
-            progress,
-            identity_map,
-            state_dir,
-            execute,
-            allow_missing_attachments,
-        )
-        if not execute:
-            return preview
-        return _execute_server(
-            archive,
-            team,
-            upstream,
-            client,
-            progress,
-            identity_map,
-            state_dir,
-            allow_missing_attachments,
-            preview["target_version"],
-        )
+    with _signal_cleanup(), service_lock() as runtime:
+        require(SOCKET.is_socket() and CONFIG.is_file(), "managed_chatapp_required")
+        account = pwd.getpwnam("chatapp")
+        mapping = _identity_mapping(identity_map)
+        with staged_archive(archive, account, runtime) as staged:
+            return _staged_import(staged, team, execute, progress, mapping, state_dir,
+                                  allow_missing_attachments, operator_credential)
 
 
 def _native_client(workspace, account, version, progress):
@@ -372,44 +363,30 @@ def _run(
     access_token=None,
     target_version=None,
 ):
-    workspace = Path(tempfile.mkdtemp(prefix="run-", dir=base))
-    os.chown(workspace, account.pw_uid, account.pw_gid)
-    # The enclosing directory must be traversable by the dedicated service user.
-    os.chown(base, account.pw_uid, account.pw_gid)
+    with _as_user(account):
+        base = private_directory(base)
+        workspace = Path(tempfile.mkdtemp(prefix="run-", dir=base))
     original = CONFIG.read_bytes()
-    copied = workspace / "source.zip"
-    shutil.copyfile(source, copied)
-    copied.chmod(0o600)
-    os.chown(copied, account.pw_uid, account.pw_gid)
-    mapping = identity_map
-    if isinstance(mapping, (str, Path)):
-        mapping = json.loads(Path(mapping).read_text())
-    try:
-        native_client = _native_client(workspace, account, target_version, progress)
-        with _signal_cleanup(), _maintenance(progress) as backup:
-            with _server(
-                upstream, json.loads(original), workspace, account
-            ) as local_socket:
-                with _as_user(account):
-                    receipt = import_archive(
-                        copied,
-                        "http://127.0.0.1:18074",
-                        access_token,
-                        team=team,
-                        local_socket=local_socket,
-                        mmctl_binary=native_client,
-                        execute=True,
-                        progress=progress,
-                        identity_map=mapping,
-                        state_dir=workspace / "import",
-                        allow_missing_attachments=allow_missing_attachments,
-                    )
-            require(CONFIG.read_bytes() == original, "declared_config_changed")
-            receipt.update(
-                backup=backup, public_config_unchanged=True, local_file_limit=LIMIT
-            )
-        receipt.update(service_restored=_active(SERVICE), workspace=str(workspace))
+    native_client = _native_client(workspace, account, target_version, progress)
+    with _signal_cleanup(), _maintenance(progress) as backup:
+        with _server(upstream, json.loads(original), workspace, account) as local_socket:
+            with _as_user(account):
+                receipt = import_archive(
+                    source,
+                    "http://127.0.0.1:18074",
+                    access_token,
+                    team=team,
+                    local_socket=local_socket,
+                    mmctl_binary=native_client,
+                    execute=True,
+                    progress=progress,
+                    identity_map=identity_map,
+                    state_dir=workspace / "import",
+                    allow_missing_attachments=allow_missing_attachments,
+                )
+        require(CONFIG.read_bytes() == original, "declared_config_changed")
+        receipt.update(backup=backup, public_config_unchanged=True, local_file_limit=LIMIT)
+    receipt.update(service_restored=_active(SERVICE), workspace=str(workspace))
+    with _as_user(account):
         save_json(workspace / "operator-receipt.json", receipt)
-        return receipt
-    finally:
-        copied.unlink(missing_ok=True)
+    return receipt

@@ -11,16 +11,8 @@ from .auth_http import AuthError
 from .auth_loopback import bind_server
 from .auth_store import ProfileStore
 from .wizard_http import WizardApplication, handler_for
-from .wizard_instance import existing_instance, instance_url, remove_instance, save_instance
-
-
-def _open_window(url, open_browser):
-    if not open_browser:
-        print("Open this private local link in a browser on this computer:", file=sys.stderr)
-        print(url, file=sys.stderr)
-        return
-    if not webbrowser.open(url, new=0):
-        raise AuthError("Could not open a browser. Run slack-cli setup --no-browser to display the local link.")
+from .wizard_instance import existing_instance, request_launch, remove_instance, save_instance
+from .wizard_launch import open_window
 
 
 def _visible_failure(message):
@@ -45,7 +37,7 @@ def serve(*, open_browser=True, archive=None, store=None):
     store = store or ProfileStore()
     running = existing_instance(store)
     if running:
-        _open_window(instance_url(running), open_browser)
+        open_window(request_launch(running), open_browser)
         print("Reopened the existing migration window.", file=sys.stderr)
         return 0
     from .auth_discovery import discover
@@ -59,7 +51,7 @@ def serve(*, open_browser=True, archive=None, store=None):
         raise
     try:
         save_instance(app)
-        _open_window(app.origin + "/#" + app.secret, open_browser)
+        open_window(app.launch_files.create(app.origin + "/#" + app.secret), open_browser)
         print("Migration window is running on this computer. Press Ctrl+C to close it.", file=sys.stderr)
         server.serve_forever()
     except KeyboardInterrupt:
@@ -67,4 +59,5 @@ def serve(*, open_browser=True, archive=None, store=None):
     finally:
         remove_instance(app)
         server.server_close()
+        app.launch_files.close()
     return 0

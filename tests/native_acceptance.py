@@ -21,11 +21,13 @@ from slack_cli.mmctl import ensure_mmctl
 from slack_cli.migration_common import MigrationError, save_json
 from native_memberships import (account_profiles, membership_inventory, notice_inventory, wait_notices)
 from native_oauth import public_oauth_profile, preserved_borrowed_session
+from native_operator import verify_operator_staging
 from slack_cli.run_log import RunLog
 
 ORIGIN = os.environ.get("NATIVE_MM_ORIGIN", "http://127.0.0.1:8065")
 DECLARED_ORIGIN = os.environ.get("NATIVE_MM_DECLARED_ORIGIN", "https://migration.invalid")
 WORKSPACE = "TNATIVE01"
+PAGING_POSTS = 401
 BODY = b"original attachment bytes\x00\xff\n"
 
 
@@ -109,6 +111,18 @@ def conversations():
     ]
 
 
+def paging_messages():
+    rows = []
+    for index in range(PAGING_POSTS):
+        micros = index * 1000
+        if index in (200, 201):
+            micros = 200000 + (index - 199) * 100
+        rows.append({"channel_id": "CPAGING", "ts": "1700001000." + str(micros).zfill(6),
+                     "user_id": "UMEMBER", "text": "Native page boundary " + str(index),
+                     "files": [], "reactions": []})
+    return rows
+
+
 def messages(delta=False):
     rows = []
     for index, channel in enumerate(conversations()):
@@ -170,6 +184,7 @@ def messages(delta=False):
                 "reactions": [],
             }
         )
+    rows.extend(paging_messages())
     return rows
 
 
@@ -224,7 +239,8 @@ def archive(path, delta=False):
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as target:
         values = {
             "manifest.json": manifest,
-            "conversations.json": conversations(),
+            "conversations.json": [*conversations(), {"id": "CPAGING", "name": "paging",
+                "type": "Public Channel", "members": ["UOWNER", "UMEMBER"]}],
             "users.json": users,
             "attachments.json": {"schema_version": 1, "files": files},
             "emoji.json": emoji,
@@ -300,7 +316,8 @@ def acceptance_with_client(root, log, client, owner, member):
     notices = wait_notices(client, "slack-test", first["membership_plan"]["expected_notices"])
     memberships = membership_inventory(client, "slack-test")
     assert account_profiles(client, account_ids) == profiles
-    assert len(before) == 11
+    assert len(before) == 11 + PAGING_POSTS
+    assert sum(key[0] == "CPAGING" for key in before) == PAGING_POSTS
     verify_self_direct(client, member, before, first["bundle"]["path"])
     again = import_archive(
         source,
@@ -332,7 +349,7 @@ def acceptance_with_client(root, log, client, owner, member):
         progress=log.progress,
     )
     after = inventory(client)
-    assert len(after) == 12 and third["verified_messages"] == 12
+    assert len(after) == 12 + PAGING_POSTS and third["verified_messages"] == 12 + PAGING_POSTS
     assert all(after[key]["id"] == post["id"] for key, post in before.items())
     historical = next(
         user for user in client.users() if user["email"] == "history@example.test"
@@ -372,6 +389,8 @@ def acceptance_with_client(root, log, client, owner, member):
         "administrator_reads_nonmember_direct_history": True,
         "source_edit_same_post_id": True,
         "self_direct_messages": 2,
+        "pagination_posts": PAGING_POSTS,
+        "equal_millisecond_page_boundary_preserved": True,
         "passwords_and_file_ids_preserved": True,
         "native_membership_notices": len(notices),
         "unexpected_native_notices": 0,
@@ -480,12 +499,13 @@ def preserve_failure(root, output, log, error, secrets):
     save_json(directory / "failure.json", failure)
 
 
-def _run_with_evidence(root, output):
+def _run_with_evidence(root, output, operator_proof):
     secrets = ["Synthetic-native-acceptance-password-2026!"]
     log = RunLog("native-acceptance")
     try:
         with log:
             result = acceptance(root, log, secrets)
+            result["operator_staging"] = operator_proof
             save_json(output / "acceptance.json", result)
             print(json.dumps(result))
     except BaseException as error:
@@ -501,15 +521,17 @@ def _run_with_evidence(root, output):
 
 def main():
     os.umask(0o077)
+    operator_proof = {"status": "not_run", "reason": "root_to_service_uid_not_requested"}
     if os.environ.get("NATIVE_RUN_UID"):
         uid = int(os.environ["NATIVE_RUN_UID"])
+        operator_proof = verify_operator_staging(uid)
         os.setgroups([])
         os.setgid(uid)
         os.setuid(uid)
     output = Path(os.environ.get("NATIVE_REPORT_DIR", "native-artifacts"))
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=os.environ.get("NATIVE_SHARED_DIR")) as temporary:
-        _run_with_evidence(Path(temporary), output)
+        _run_with_evidence(Path(temporary), output, operator_proof)
 
 
 if __name__ == "__main__":

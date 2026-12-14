@@ -14,6 +14,7 @@ from .auth_loopback import LoginSessions, callback_page, send_page
 from .auth_setup import registration_info, save_public_config
 from .wizard_jobs import MigrationJobs, public_value, safe_text
 from .wizard_security import authorized_request
+from .wizard_launch import LaunchFiles
 
 MAX_REQUEST = 65536
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -30,6 +31,7 @@ class WizardApplication:
         self.sessions = LoginSessions(store)
         self.jobs = MigrationJobs(store, root=job_root, initial_archive=initial_archive)
         self.closed = threading.Event()
+        self.launch_files = LaunchFiles()
 
     def status(self):
         state = self.jobs.snapshot()
@@ -50,11 +52,14 @@ class WizardApplication:
         actions = {"/api/login": self._login, "/api/logout": self._logout,
                    "/api/configure": self._configure, "/api/start": self._start,
                    "/api/cancel": self._cancel, "/api/new-export": self._new_export,
-                   "/api/discover": self._discover}
+                   "/api/discover": self._discover, "/api/launch": self._launch}
         action = actions.get(path)
         if action is None:
             raise ValueError("Unknown migration action.")
         return action(data)
+
+    def _launch(self, _data):
+        return {"launch_uri": self.launch_files.create(self.origin + "/#" + self.secret)}
 
     def _login(self, data):
         self.ensure_idle()
@@ -101,7 +106,9 @@ class WizardApplication:
         return discover(root=self.store.root, force=True)
 
     def _new_export(self, _data):
-        return {"parameters": self.jobs.new_export()}
+        with self.jobs.lock:
+            self.jobs.new_export()
+            return self.jobs.snapshot()
 
     def _cancel(self, _data):
         self.jobs.cancel()

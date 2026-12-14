@@ -1,6 +1,7 @@
 """New source posts must pass native serialization before any maintenance action."""
 from contextlib import nullcontext
 from types import SimpleNamespace
+import hashlib
 import unittest
 from unittest.mock import Mock, patch
 
@@ -54,6 +55,11 @@ class NativePreflightTests(unittest.TestCase):
              patch.object(server_import, "SOCKET", socket), \
              patch.object(server_import, "CONFIG", self.config), \
              patch.object(server_import, "_runtime", return_value=self.fixture.root), \
+             patch.object(server_import.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1001, pw_gid=1001)), \
+             patch.object(server_import, "service_lock", return_value=nullcontext(self.fixture.root)), \
+             patch.object(server_import, "staged_archive", return_value=nullcontext(SimpleNamespace(
+                 path=self.fixture.source, directory=self.fixture.root,
+                 sha256=hashlib.sha256(self.fixture.source.read_bytes()).hexdigest()))), \
              patch.object(server_import, "_operator_session", return_value=nullcontext(self.client)), \
              patch.object(server_import, "_maintenance", self.actions), \
              patch.object(server_import, "_execute_server", self.actions), \

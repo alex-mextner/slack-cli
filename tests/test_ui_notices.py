@@ -10,6 +10,8 @@ import tempfile
 import threading
 import unittest
 
+from slack_cli.wizard_launch import LaunchFiles
+
 ASSETS = files("slack_cli").joinpath("assets")
 
 
@@ -20,6 +22,10 @@ class NoticeFixture(ThreadingHTTPServer):
         self.status_reads = 0
         self.configured_at = None
         self.job_override = {}
+        self.started = None
+        self.parameters = {"scope": "dm", "workspace": "TFIXTURE", "server_url": "https://mm.example.test",
+                           "team": "fixture", "output": "/tmp/source.zip", "archive": "/tmp/source.zip",
+                           "source": "archive", "selection_id": "fixture-selection"}
 
     def status(self):
         with self.changed:
@@ -34,9 +40,9 @@ class NoticeFixture(ThreadingHTTPServer):
         return {
             "applications": {"slack": {"ready": True, "client_id": "123.456"},
                              "mattermost": {"ready": True, "client_id": "fixture"}},
-            "profiles": [], "login_error": "Synthetic previous login failure",
-            "parameters": {"scope": "dm", "workspace": "TFIXTURE", "server_url": "https://mm.example.test",
-                           "team": "fixture", "output": "/tmp/fixture.zip", "archive": "/tmp/source.zip"},
+            "profiles": [{"provider": "slack", "workspace_id": "TFIXTURE", "user_id": "UOWNER01"},
+                         {"provider": "mattermost", "origin": "https://mm.example.test", "user_id": "owner"}],
+            "login_error": "Synthetic previous login failure", "parameters": dict(self.parameters),
             "job": job,
         }
 
@@ -68,14 +74,23 @@ class NoticeHandler(BaseHTTPRequestHandler):
         self._send(json.dumps(value).encode(), "application/json")
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        if self.path != "/api/configure":
-            self.send_error(404)
-            return
+        data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        value = {}
         with self.server.changed:
-            self.server.configured_at = self.server.status_reads
+            if self.path == "/api/configure":
+                self.server.configured_at = self.server.status_reads
+            elif self.path == "/api/new-export":
+                self.server.parameters.update(source="slack", archive="", output="/tmp/new-selection.zip",
+                                              selection_id="new-fixture-selection")
+                self.server.job_override = {"status": "idle", "archive": "", "summary": None, "result": {}}
+                value = {"parameters": dict(self.server.parameters), "job": dict(self.server.job_override)}
+            elif self.path == "/api/start":
+                self.server.started = data
+            else:
+                self.send_error(404)
+                return
             self.server.changed.notify_all()
-        self._send(b"{}", "application/json")
+        self._send(json.dumps(value).encode(), "application/json")
 
     def log_message(self, *_args):
         pass
@@ -93,7 +108,10 @@ class WizardNoticeTests(unittest.TestCase):
         self.worker = threading.Thread(target=self.fixture.serve_forever, daemon=True)
         self.worker.start()
         self.addCleanup(self._close)
-        self.browser("open", "http://127.0.0.1:" + str(self.fixture.server_port) + "/#synthetic-session")
+        self.launch_files = LaunchFiles()
+        self.addCleanup(self.launch_files.close)
+        url = "http://localhost:" + str(self.fixture.server_port) + "/#" + secrets.token_urlsafe(32)
+        self.browser("open", self.launch_files.create(url))
         self.browser("wait", "--fn", 'document.getElementById("events").textContent.includes("Fixture poll ")')
 
     def _close(self):
@@ -158,6 +176,82 @@ class WizardNoticeTests(unittest.TestCase):
         self.change_job("running", "history")
         self.assertIn("will resume automatically", self.browser("get", "text", "#progress-detail"))
         self.assertEqual(self.browser("get", "text", "#progress-label"), "Waiting for Slack rate limits")
+
+    def test_archive_source_is_visible_and_scope_is_inactive(self):
+        self.assertEqual(self.browser("eval", 'document.getElementById("source-archive").checked'), "true")
+        self.assertEqual(self.browser("eval", 'document.getElementById("archive-source").hidden'), "false")
+        self.assertEqual(self.browser("eval", 'document.getElementById("scope-settings").disabled'), "true")
+        self.browser("click", "#source-slack")
+        self.browser("click", 'input[name="scope"][value="all"]')
+        self.browser("click", "#prepare")
+        with self.fixture.changed:
+            ready = self.fixture.changed.wait_for(lambda: self.fixture.started is not None, timeout=5)
+        self.assertTrue(ready)
+        self.assertEqual(self.fixture.started["source"], "slack")
+        self.assertEqual(self.fixture.started["scope"], "all")
+        self.assertEqual(self.fixture.started["archive"], "")
+        self.assertEqual(self.fixture.started["output"], "/tmp/new-selection.zip")
+
+    def test_new_export_and_reload_preserve_unrelated_fields_without_old_archive(self):
+        self.change_job("completed", "exported")
+        self.browser("eval", 'document.getElementById("server-url").closest("details").open=true;'
+                     'document.getElementById("ssh-host").closest("details").open=true')
+        self.browser("fill", "#server-url", "https://chosen.example.test")
+        self.browser("fill", "#ssh-host", "existing-operator-alias")
+        self.browser("click", "#new-export")
+        self.browser("wait", "--fn", 'document.getElementById("flash").textContent.includes("Choose the history")')
+        self.assertEqual(self.browser("get", "value", "#server-url"), "https://chosen.example.test")
+        self.assertEqual(self.browser("get", "value", "#ssh-host"), "existing-operator-alias")
+        self.assertEqual(self.browser("get", "value", "#archive"), "")
+        self.assertEqual(self.browser("eval", "document.activeElement.id"), '"flash"')
+        self.browser("eval", 'const old=JSON.parse(sessionStorage.getItem("glide-fields"));'
+                     'Object.assign(old,{source:"archive",archive:"/tmp/old.zip",selection_id:"old-selection"});'
+                     'sessionStorage.setItem("glide-fields",JSON.stringify(old))')
+        self.browser("reload")
+        self.browser("wait", "--fn", 'document.getElementById("output").value==="/tmp/new-selection.zip"')
+        self.assertEqual(self.browser("get", "value", "#archive"), "")
+        self.assertEqual(self.browser("eval", 'document.getElementById("source-slack").checked'), "true")
+        self.assertEqual(self.browser("get", "value", "#ssh-host"), "existing-operator-alias")
+        self.browser("eval", 'document.getElementById("identity-map").closest("details").open=true')
+        self.browser("fill", "#identity-map", '{"UOWNER01":"typing"}')
+        self.browser("eval", 'document.getElementById("identity-map").focus();showFlash("A new background result",true)')
+        self.assertEqual(self.browser("eval", "document.activeElement.id"), '"identity-map"')
+        self.assertEqual(self.browser("get", "value", "#identity-map"), '{"UOWNER01":"typing"}')
+
+    def test_delayed_poll_cannot_restore_archive_after_new_export(self):
+        self.change_job("completed", "exported")
+        self.browser("eval", 'window.normalFetch=window.fetch;window.fetch=(path,options)=>{'
+                     'if(path!=="/api/status")return window.normalFetch(path,options);'
+                     'return window.normalFetch(path,options).then(response=>new Promise(resolve=>{'
+                     'window.releaseStatus=()=>resolve(response)}));};void refresh();true')
+        self.browser("wait", "--fn", 'typeof window.releaseStatus==="function"')
+        self.browser("click", "#new-export")
+        self.browser("wait", "--fn", 'document.getElementById("flash").textContent.includes("Choose the history")')
+        self.browser("eval", "window.releaseStatus();true")
+        self.browser("wait", "--fn", "!polling")
+        self.assertEqual(self.browser("get", "value", "#archive"), "")
+        self.assertEqual(self.browser("eval", 'document.getElementById("source-slack").checked'), "true")
+
+    def test_membership_preview_names_affected_accounts_and_native_notices(self):
+        self.assertEqual(self.browser("eval", '!!document.getElementById("membership-count")'), "true")
+        with self.fixture.changed:
+            self.fixture.job_override = {"result": {"plan_digest": "memberships", "membership_changes": 2,
+                "membership_plan": {"memberships": [{"channel_name": "project", "username": "danny"}],
+                                    "team_memberships": [{"team_name": "Glide", "username": "owner"}],
+                                    "expected_notices": [{"channel_name": "project", "user_id": "danny-id"}]}}}
+        self.browser("wait", "--fn", 'document.getElementById("membership-count").textContent.includes("2")')
+        self.assertIn("1 standard membership notice", self.browser("get", "text", "#membership-count"))
+        self.browser("click", "#membership-details > summary")
+        affected = self.browser("get", "text", "#membership-list")
+        self.assertIn("project", affected)
+        self.assertIn("danny", affected)
+        self.assertIn("Glide", affected)
+        self.assertIn("owner", affected)
+        with self.fixture.changed:
+            self.fixture.job_override = {"result": {"plan_digest": "replay", "membership_changes": 0,
+                "membership_plan": {"memberships": [], "team_memberships": [], "expected_notices": []}}}
+        self.browser("wait", "--fn", 'document.getElementById("membership-count").textContent.includes("No membership changes")')
+        self.assertEqual(self.browser("eval", 'document.getElementById("membership-details").hidden'), "true")
 
     def change_job(self, status, stage):
         with self.fixture.changed:

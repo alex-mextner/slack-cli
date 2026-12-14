@@ -78,13 +78,15 @@ class MigrationJobs:
         self.worker = None
         self.log = None
         self.parameters = {"workspace": DEFAULT_WORKSPACE, "scope": "dm", "output": default_output(),
+                           "source": "slack", "selection_id": secrets.token_hex(16),
                            "server_url": DEFAULT_MM_ORIGIN, "team": "glide-vc",
                            "archive": str(initial_archive or ""), "ssh_host": "", "ssh_user": "",
                            "ssh_port": None, "ssh_directory": ""}
         self.job = {"status": "idle", "stage": "ready", "events": [], "cancellable": False}
         self._restore()
         if initial_archive:
-            self.parameters["archive"] = str(initial_archive)
+            self.parameters.update(archive=str(initial_archive), source="archive", selection_id=secrets.token_hex(16))
+            self.job = {"status": "idle", "stage": "ready", "events": [], "cancellable": False}
 
     def _restore(self):
         path = self.root / "last-job.json"
@@ -109,7 +111,10 @@ class MigrationJobs:
         with self.lock:
             if self.worker and self.worker.is_alive():
                 raise ValueError("A migration task is already running.")
+            self._validate_selection(values)
             parameters = self._parameters(values)
+            if kind == "export" and parameters["source"] != "slack":
+                raise ValueError("Choose Export from Slack before creating a new archive.")
             operator_plan = self.job.get("result") or self.job.get("operator_plan")
             if kind == "handoff":
                 from .transfer import destination
@@ -120,6 +125,7 @@ class MigrationJobs:
             if kind == "import":
                 self._require_preview(parameters)
                 parameters["expected_plan_digest"] = self.job["result"]["plan_digest"]
+            parameters["selection_id"] = secrets.token_hex(16)
             self.parameters = parameters
             self.cancelled.clear()
             self._new_log(kind)
@@ -133,11 +139,25 @@ class MigrationJobs:
                                            name="slack-cli-migration", daemon=True)
             self.worker.start()
 
+    def _validate_selection(self, values):
+        requested = values.get("selection_id")
+        if requested is not None and requested != self.parameters["selection_id"]:
+            raise ValueError("The history selection changed in another window. Refresh before starting.")
+
+    def _source_choice(self, result):
+        if result["source"] not in ("slack", "archive"):
+            raise ValueError("Choose Export from Slack or Use a saved archive.")
+        if result["source"] == "slack":
+            result["archive"] = ""
+        elif not result.get("archive"):
+            raise ValueError("Choose a saved archive before preparing or transferring it.")
+
     def _parameters(self, values):
-        allowed = ("workspace", "scope", "output", "server_url", "team", "archive", "identity_map",
+        allowed = ("workspace", "scope", "output", "server_url", "team", "archive", "source", "identity_map",
                    "allow_missing_attachments", "ssh_host", "ssh_user", "ssh_port", "ssh_directory")
         result = dict(self.parameters)
         result.update({key: values[key] for key in allowed if key in values})
+        self._source_choice(result)
         if result["scope"] not in ("dm", "all"):
             raise ValueError("Choose personal conversations or all available conversations.")
         result["server_url"] = canonical_origin(result["server_url"])
@@ -158,7 +178,7 @@ class MigrationJobs:
         result = self.job.get("result", {})
         if result.get("requires_operator") or not result.get("plan_digest"):
             raise ValueError("This archive needs the managed server operator before import.")
-        binding = ("archive", "server_url", "team", "workspace", "identity_map")
+        binding = ("source", "archive", "server_url", "team", "workspace", "identity_map")
         if any(parameters.get(key) != self.parameters.get(key) for key in binding):
             raise ValueError("The import settings changed. Prepare a fresh preview first.")
 
@@ -198,7 +218,7 @@ class MigrationJobs:
 
     def _source_archive(self, parameters, *, export_only):
         from .exporter import export
-        if not export_only and parameters.get("archive"):
+        if not export_only and parameters["source"] == "archive":
             return Path(parameters["archive"])
         credential = auth.ensure("slack", workspace=parameters["workspace"], browser=False, store=self.store)
         output = Path(parameters["output"])
@@ -209,7 +229,7 @@ class MigrationJobs:
         with self.lock:
             self.job["export_report"] = public_value(report)
             self.job["archive"] = str(output)
-            self.parameters["archive"] = str(output)
+            self.parameters.update(archive=str(output), source="archive", selection_id=secrets.token_hex(16))
             self._persist()
         return output
 
@@ -285,8 +305,9 @@ class MigrationJobs:
                 raise ValueError("Finish the current task before starting a new archive.")
             parent = Path(self.parameters["output"]).parent
             self.parameters["output"] = str(parent / Path(default_output()).name)
-            self.parameters["archive"] = ""
+            self.parameters.update(archive="", source="slack", selection_id=secrets.token_hex(16))
             self.parameters.pop("expected_plan_digest", None)
+            self.job = {"status": "idle", "stage": "ready", "events": [], "cancellable": False}
             self._persist()
             return copy.deepcopy(self.parameters)
 

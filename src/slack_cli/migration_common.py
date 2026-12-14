@@ -15,6 +15,11 @@ class MigrationError(ValueError):
         friendly = {
             "offline_group_requires_server": "This group exceeds Mattermost's eight-person native group limit. Use import or server-import to preview a private channel with the exact original members.",
             "server_operator_root_required": "Run sudo slack-cli server-import ARCHIVE on the managed ChatApp server; ordinary exports need no administrator privileges.",
+            "server_import_busy": "Another operator import is using ChatApp. Wait for its receipt and service restoration before retrying.",
+            "operator_archive_changed": "The source archive changed during staging or validation. Copy a stable archive and retry.",
+            "operator_staging_disk_headroom": "There is not enough free space in the private server runtime directory to stage this archive.",
+            "operator_runtime_directory_unsafe": "The operator runtime directory has unexpected ownership or permissions. Repair it through the server's normal administration workflow.",
+            "operator_lock_unsafe": "The operator service lock has unexpected ownership or permissions. Repair it through the server's normal administration workflow.",
             "managed_chatapp_required": "Run this command on the managed ChatApp server, where its local socket and configuration are available.",
             "mattermost_system_admin_required": "Sign in as a Mattermost system administrator, or give the archive to the managed server operator.",
             "native_upload_limit": "This archive exceeds the public upload limit. Use the managed server-import command for the private maintenance import.",
