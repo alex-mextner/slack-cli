@@ -58,13 +58,30 @@ def public_value(value):
     return value
 
 
+# Details name the item that failed: identifiers, times, counts and paths of private
+# reports. They never carry message text, and public_value redacts any token-like value.
+SAFE_DETAILS = (
+    "job_id", "status", "count", "receipt", "server_command", "archive_bytes", "server_limit",
+    "action", "slack_id", "workspace_id", "channel_id", "source_key",
+    "channel_ids", "destination_name", "file_id", "ts", "thread_ts", "source_channel", "source_ts",
+    "timestamp", "reason", "name", "member", "members", "command", "report", "path", "target_user_id",
+    "user_id", "fields", "missing_count", "extra_count", "upload_id", "limit", "bytes", "version",
+    "platform", "exit_code", "error", "errors",
+)
+MAX_DETAIL_ITEMS = 20
+
+
 def safe_error_details(exc):
     details = getattr(exc, "details", {})
-    allowed = ("job_id", "status", "count", "receipt", "server_command", "archive_bytes", "server_limit",
-               "action", "slack_id", "workspace_id", "channel_id", "source_key")
     if not isinstance(details, dict):
         return {}
-    return public_value({key: details[key] for key in allowed if key in details})
+    chosen = {key: details[key] for key in SAFE_DETAILS if key in details}
+    for key, value in chosen.items():
+        if isinstance(value, (set, frozenset)):
+            value = sorted(value, key=str)
+        if isinstance(value, (list, tuple)):
+            chosen[key] = list(value)[:MAX_DETAIL_ITEMS]
+    return public_value(chosen)
 
 
 class MigrationJobs:

@@ -184,7 +184,12 @@ def _channel_posts(archive, rows, users, channels, existing, allow_missing):
         old = existing.get(source_key(archive.workspace, row))
         post = native_post(row, archive, users, channels, old, allow_missing)
         identity = (post["create_at"], post["message"])
-        require(identity not in identities, "native_timestamp_identity_collision")
+        require(
+            identity not in identities,
+            "native_timestamp_identity_collision",
+            channel_id=row["channel_id"],
+            ts=row["ts"],
+        )
         identities.add(identity)
         posts[row["ts"]] = post
         if row.get("is_thread_reply"):
