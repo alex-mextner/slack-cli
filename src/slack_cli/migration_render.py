@@ -3,7 +3,8 @@
 from __future__ import annotations
 import re
 from urllib.parse import quote
-from .migration_common import require, native_emoji_name
+from .migration_common import NATIVE_POST_LIMIT, require, native_emoji_name
+from .migration_content import message_source
 
 PARAGRAPH_BREAK = re.compile(r"\n[ \t\r]*\n")
 
@@ -303,8 +304,8 @@ def file_footer(files):
     return "\n".join(lines)
 
 
-def history_body(body, reactions, files):
-    footer = reaction_footer(reactions) + file_footer(files)
+def _open_fence(body):
+    """Marker of the code fence still open at the end of `body`, if any."""
     fence = None
     for line in body.splitlines():
         match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
@@ -317,6 +318,12 @@ def history_body(body, reactions, files):
             marker[0] == fence[0] and len(marker) >= len(fence) and not trailing.strip()
         ):
             fence = None
+    return fence
+
+
+def history_body(body, reactions, files):
+    footer = reaction_footer(reactions) + file_footer(files)
+    fence = _open_fence(body)
     closed = bool(fence and footer)
     if closed:
         body = body.rstrip("\n") + "\n" + fence
@@ -367,3 +374,76 @@ def translate_emoji_tokens(text, aliases):
         cursor = end
     pieces.append(_emoji_plain(text[cursor:], aliases))
     return "".join(pieces)
+
+
+# Follows attachment or block content that was cut to fit NATIVE_POST_LIMIT.
+TRUNCATION_NOTICE = (
+    "\n\n_[Truncated to fit the Mattermost post size limit: {} characters "
+    "of Slack content omitted.]_"
+)
+# A cut ends at the last line break, else the last space, within this many
+# characters of the end; with neither it ends mid-word.
+CUT_REACH = 1000
+
+
+def _common_length(first, second):
+    index = 0
+    for left, right in zip(first, second):
+        if left != right:
+            break
+        index += 1
+    return index
+
+
+def _cut_point(added):
+    window = max(0, len(added) - CUT_REACH)
+    for separator in ("\n", " "):
+        index = added.rfind(separator, window)
+        if index > 0:
+            return index
+    return len(added)
+
+
+def _shortened(body, floor, cut):
+    """`body` up to `cut` (never before `floor`), ended cleanly, then the notice."""
+    stop = floor + _cut_point(body[floor:cut])
+    kept = body[:stop]
+    fence = _open_fence(kept)
+    if fence:
+        kept = kept.rstrip("\n") + "\n" + fence
+    return kept + TRUNCATION_NOTICE.format(len(body) - stop)
+
+
+def render_history(row, users, channels, aliases=None):
+    """Render an archive row as its native post: `(message, closed, empty)`.
+
+    Slack's text, then attachment and block content, then the reaction and file
+    footers. Only the added content is ever cut to fit NATIVE_POST_LIMIT; the
+    message's own text and the footers stay whole, so a text that is too long by
+    itself still fails the caller's size check instead of losing words. When not
+    even the notice fits beside them, the added content is left out without one.
+    """
+    reactions, files = row.get("reactions", []), row.get("files", [])
+
+    def finish(body):
+        message, closed, empty = history_body(body, reactions, files)
+        return translate_emoji_tokens(message, aliases or {}), closed, empty
+
+    source = message_source(row)
+    body = translate(source, users, channels)
+    result = finish(body)
+    if source == row["text"] or len(result[0]) <= NATIVE_POST_LIMIT:
+        return result
+    # The rendered message text is what `floor` protects from any cut.
+    own = translate(row["text"], users, channels)
+    floor = _common_length(own, body)
+    if len(finish(_shortened(body, floor, floor))[0]) > NATIVE_POST_LIMIT:
+        return finish(own)
+    low, high = floor, len(body)  # `low` fits; `high` is known not to
+    while high - low > 1:
+        middle = (low + high) // 2
+        if len(finish(_shortened(body, floor, middle))[0]) <= NATIVE_POST_LIMIT:
+            low = middle
+        else:
+            high = middle
+    return finish(_shortened(body, floor, low))

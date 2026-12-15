@@ -119,7 +119,7 @@ Each record contains:
 }
 ```
 
-The root has a null normalized `thread_ts`; a reply references the original root timestamp. Raw metadata remains in `slack_raw`, including blocks, message attachments, edit metadata and bot profiles. Counts and observed reaction actor IDs are both preserved. Slack documents that `reactions.get(full=true)` can still return fewer actor IDs than the count; the exporter never invents actors to fill the gap.
+The root has a null normalized `thread_ts`; a reply references the original root timestamp. `text` holds only Slack's own `text` field. Raw metadata remains in `slack_raw`, including blocks, message attachments, edit metadata and bot profiles; the importer renders attachments and blocks from there into the Mattermost post. Counts and observed reaction actor IDs are both preserved. Slack documents that `reactions.get(full=true)` can still return fewer actor IDs than the count; the exporter never invents actors to fill the gap.
 
 ## Attachment records
 

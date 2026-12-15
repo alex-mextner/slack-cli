@@ -12,13 +12,14 @@ import tempfile
 import zipfile
 from .import_channels import channel_plans, channel_record
 from .migration_common import (
+    NATIVE_POST_LIMIT,
     canonical,
     require,
     timestamp,
     native_emoji_name,
     digest_file,
 )
-from .migration_render import translate, history_body, translate_emoji_tokens
+from .migration_render import render_history
 from .import_emoji import emoji_assets
 
 
@@ -88,14 +89,11 @@ def native_post(row, archive, users, channels, existing=None, allow_missing=Fals
             or users[row["user_id"]].get("kind") in ("bot", "system"),
             "author_outside_direct_conversation",
         )
-    body, closed, empty = history_body(
-        translate(row["text"], users, channels),
-        row.get("reactions", []),
-        row.get("files", []),
+    body, closed, empty = render_history(
+        row, users, channels, getattr(archive, "emoji_aliases", {})
     )
-    body = translate_emoji_tokens(body, getattr(archive, "emoji_aliases", {}))
     require(
-        len(body) <= 16383,
+        len(body) <= NATIVE_POST_LIMIT,
         "message_exceeds_native_limit",
         channel_id=row["channel_id"],
         ts=row["ts"],

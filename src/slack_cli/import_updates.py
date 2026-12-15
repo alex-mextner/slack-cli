@@ -4,18 +4,14 @@ from __future__ import annotations
 import hashlib
 from .import_bundle import native_post, source_key
 from .migration_common import require, save_json
-from .migration_render import translate, history_body
+from .migration_render import render_history
 
 
 def _destination_edited(row, users, channels, before, metadata):
     known = metadata.get("rendered_sha256")
     if known:
         return known != hashlib.sha256(before["message"].encode()).hexdigest()
-    legacy, _, _ = history_body(
-        translate(row["text"], users, channels),
-        row.get("reactions", []),
-        row.get("files", []),
-    )
+    legacy = render_history(row, users, channels)[0]
     return before["message"] != legacy
 
 

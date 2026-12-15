@@ -8,6 +8,9 @@ from pathlib import Path
 import re
 import tempfile
 
+# Mattermost's maximum post message length, counted in characters.
+NATIVE_POST_LIMIT = 16383
+
 
 class MigrationError(ValueError):
     def __init__(self, code, **details):
