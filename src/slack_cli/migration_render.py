@@ -439,7 +439,9 @@ def render_history(row, users, channels, aliases=None):
     floor = _common_length(own, body)
     if len(finish(_shortened(body, floor, floor))[0]) > NATIVE_POST_LIMIT:
         return finish(own)
-    low, high = floor, len(body)  # `low` fits; `high` is known not to
+    # Nothing cut beyond the limit can fit, so the search never reads far into
+    # huge content. `low` fits; `high` is taken not to.
+    low, high = floor, min(len(body), NATIVE_POST_LIMIT + 1)
     while high - low > 1:
         middle = (low + high) // 2
         if len(finish(_shortened(body, floor, middle))[0]) <= NATIVE_POST_LIMIT:
