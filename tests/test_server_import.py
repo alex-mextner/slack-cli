@@ -268,6 +268,73 @@ class ServerImportFailures(unittest.TestCase):
         self.assertEqual([row["stage"] for row in events], ["start", "import", "finish"])
 
 
+class BundledMmctl(unittest.TestCase):
+    """The managed runtime's own mmctl is used when it is trusted and matches the server."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.upstream = Path(self.temporary.name) / "upstream"
+        (self.upstream / "bin").mkdir(parents=True)
+        self.binary = self.upstream / "bin/mmctl"
+        self.binary.write_text("#!/bin/sh\necho 'Version: 12.1.1'\n")
+        self.binary.chmod(0o755)
+        self.account = SimpleNamespace(pw_uid=1001, pw_gid=1001)
+        self.workspace = Path(self.temporary.name) / "run"
+
+    def client(self, version="12.1.1", *, trusted=True):
+        download = Mock(return_value=self.workspace / "downloaded-mmctl")
+        with patch.object(maintenance, "_as_user", return_value=nullcontext()), \
+             patch.object(maintenance, "_root_owned_read_only", return_value=trusted), \
+             patch.object(maintenance, "ensure_mmctl", download):
+            chosen = maintenance._native_client(self.workspace, self.account, version, None, self.upstream)
+        return chosen, download
+
+    def test_a_trusted_matching_runtime_client_is_used_without_any_download(self):
+        chosen, download = self.client()
+        self.assertEqual(chosen, self.binary.resolve())
+        download.assert_not_called()
+
+    def test_a_version_the_server_does_not_run_falls_back_to_the_pinned_client(self):
+        chosen, download = self.client("12.2.0")
+        self.assertEqual(chosen, self.workspace / "downloaded-mmctl")
+        download.assert_called_once_with("12.2.0", cache=self.workspace / "native-client", progress=None)
+
+    def test_a_server_version_with_a_build_suffix_still_matches(self):
+        self.assertEqual(self.client("v12.1.1-rc1")[0], self.binary.resolve())
+
+    def test_a_client_someone_else_could_replace_is_never_executed(self):
+        self.binary.write_text("#!/bin/sh\ntouch " + str(self.workspace.parent / "executed") + "\n")
+        chosen, download = self.client(trusted=False)
+        self.assertEqual(chosen, self.workspace / "downloaded-mmctl")
+        self.assertFalse((self.workspace.parent / "executed").exists())
+
+    def test_a_missing_or_broken_runtime_client_falls_back(self):
+        self.binary.unlink()
+        self.assertEqual(self.client()[0], self.workspace / "downloaded-mmctl")
+        self.binary.write_text("not an executable")
+        self.binary.chmod(0o755)
+        self.assertEqual(self.client()[0], self.workspace / "downloaded-mmctl")
+
+    def test_trust_means_owned_by_root_and_writable_by_nobody_else(self):
+        trust = maintenance._root_owned_read_only
+        self.assertTrue(trust(SimpleNamespace(st_uid=0, st_mode=0o100555)))
+        for uid, mode in ((1000, 0o100555), (0, 0o100775), (0, 0o100757)):
+            with self.subTest(uid=uid, mode=oct(mode)):
+                self.assertFalse(trust(SimpleNamespace(st_uid=uid, st_mode=mode)))
+
+    def test_the_run_prefers_the_runtime_client_of_its_own_upstream(self):
+        with patch.object(maintenance, "_native_client", side_effect=OSError("stop here")) as chosen, \
+             patch.object(maintenance, "CONFIG", self.upstream / "config.json"), \
+             patch.object(maintenance, "_as_user", return_value=nullcontext()), \
+             patch.object(maintenance.tempfile, "mkdtemp", return_value=str(self.workspace)):
+            (self.upstream / "config.json").write_text("{}")
+            with self.assertRaises(OSError):
+                maintenance._run(self.upstream / "a.zip", "glide-vc", None, None, self.upstream,
+                                 self.workspace.parent, self.account, False, target_version="12.1.1")
+        self.assertEqual(chosen.call_args.args[-1], self.upstream)
+
+
 class WaitOwnedJobFailures(unittest.TestCase):
     def test_timeout_waits_for_cancellation_ack_before_propagating(self):
         self.assert_cancelled_before_raise(subprocess.TimeoutExpired("native", 1))

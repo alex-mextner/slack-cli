@@ -7,8 +7,10 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import threading
@@ -365,10 +367,37 @@ def server_import(
                                   confirm_identity_matches=confirm_identity_matches)
 
 
-def _native_client(workspace, account, version, progress):
-    # Resolve and verify the official static client before public-service downtime.
+def _root_owned_read_only(status):
+    return status.st_uid == 0 and not status.st_mode & 0o022
+
+
+def _bundled_mmctl(upstream, version):
+    """The mmctl the managed runtime ships, when nobody else can replace it and it matches.
+
+    The runtime's own build differs from the official release, so its hash cannot be
+    pinned; it is trusted for being root-owned and read-only inside the runtime package
+    and for reporting the server's version.
+    """
+    try:
+        binary = (upstream / "bin/mmctl").resolve(strict=True)
+        status = binary.stat()
+        if not (stat.S_ISREG(status.st_mode) and _root_owned_read_only(status)
+                and _root_owned_read_only(binary.parent.stat())):
+            return None
+        reported = subprocess.run([str(binary), "version"], stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=20, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    wanted = str(version).lstrip("v").split("-")[0]
+    return binary if re.search(r"Version:\s*" + re.escape(wanted) + r"\b", reported) else None
+
+
+def _native_client(workspace, account, version, progress, upstream=None):
+    # Settle the client before public-service downtime: the runtime's own matching mmctl,
+    # which needs no network, or else the pinned official static client.
     with _as_user(account):
-        return ensure_mmctl(version, cache=workspace / "native-client", progress=progress)
+        bundled = None if upstream is None else _bundled_mmctl(upstream, version)
+        return bundled or ensure_mmctl(version, cache=workspace / "native-client", progress=progress)
 
 
 def _run(
@@ -389,7 +418,7 @@ def _run(
         base = private_directory(base)
         workspace = Path(tempfile.mkdtemp(prefix="run-", dir=base))
     original = CONFIG.read_bytes()
-    native_client = _native_client(workspace, account, target_version, progress)
+    native_client = _native_client(workspace, account, target_version, progress, upstream)
     with _signal_cleanup(), _maintenance(progress) as backup:
         with _server(upstream, json.loads(original), workspace, account) as local_socket:
             with _as_user(account):
