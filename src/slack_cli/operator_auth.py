@@ -1,7 +1,7 @@
 """Ordinary, short-lived owner authentication for the managed loopback listener."""
 
 from __future__ import annotations
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import http.client
 import json
 import os
@@ -9,12 +9,15 @@ from pathlib import Path
 import re
 import shlex
 import stat
+import time
 from .migration_common import require, MigrationError
 from .mm_api import Mattermost
 from .auth_config import canonical_origin
 from .operator_credentials import validate_credential
 
 LIMIT = 1024 * 1024
+LOGOUT_ATTEMPTS = 5
+LOGOUT_PAUSE = 3.0
 
 
 def _declared_settings(environment):
@@ -96,8 +99,39 @@ def _login(client, email, password):
         connection.close()
 
 
+def _warn(report, message):
+    if report is not None:
+        with suppress(Exception):
+            report({"stage": "logout", "status": "warning", "message": message})
+
+
+def _revoke(client, report):
+    """Log the temporary session out without ever failing the work it served.
+
+    After a maintenance window the listener may still be coming back up, so a refused
+    or reset connection is retried for a short while. Whatever happens the outcome is
+    reported and never raised: a finished import must not turn into a failure because
+    a revocation could not be delivered.
+    """
+    for attempt in range(LOGOUT_ATTEMPTS):
+        try:
+            client.request("POST", "/users/logout", {})
+            return
+        except (OSError, http.client.HTTPException):
+            if attempt + 1 < LOGOUT_ATTEMPTS:
+                time.sleep(LOGOUT_PAUSE)
+        except MigrationError as error:
+            if error.details.get("status") == 401:
+                return  # the server no longer knows the token: nothing is left to revoke
+            break
+        except Exception:
+            break
+    _warn(report, "The temporary owner session could not be logged out. It expires on its "
+                  "own; log it out of Mattermost if the server stays reachable.")
+
+
 @contextmanager
-def owner_session(port, email, password_file):
+def owner_session(port, email, password_file, report=None):
     require(type(port) is int and 1 <= port <= 65535, "managed_owner_listener_invalid")
     client = Mattermost("http://127.0.0.1:" + str(port))
     try:
@@ -106,7 +140,7 @@ def owner_session(port, email, password_file):
     finally:
         if client.token:
             try:
-                client.request("POST", "/users/logout", {})
+                _revoke(client, report)
             finally:
                 client.token = None
 

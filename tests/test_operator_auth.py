@@ -1,5 +1,6 @@
 """Ordinary operator login must stay on the declared loopback and always clean up."""
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import http.client
 import io
 import json
 from pathlib import Path
@@ -33,14 +34,19 @@ class Response:
 
 
 class RestClient:
-    def __init__(self):
+    def __init__(self, logout_errors=()):
         self.origin = "http://127.0.0.1:8065"
         self.token = None
         self.logouts = []
+        self.attempts = 0
+        self.logout_errors = list(logout_errors)
 
     def request(self, method, path, data=None):
         if (method, path) != ("POST", "/users/logout"):
             raise AssertionError("Unexpected ordinary authenticated operation")
+        self.attempts += 1
+        if self.logout_errors:
+            raise self.logout_errors.pop(0)
         self.logouts.append(self.token)
 
 
@@ -53,8 +59,8 @@ class OperatorLoginTests(unittest.TestCase):
         self.secret.chmod(0o600)
 
     @contextmanager
-    def network(self, response):
-        self.client = RestClient()
+    def network(self, response, logout_errors=()):
+        self.client = RestClient(logout_errors)
         self.connection = MagicMock()
         self.connection.getresponse.return_value = response
         self.captured = io.StringIO()
@@ -110,6 +116,53 @@ class OperatorLoginTests(unittest.TestCase):
                 with operator_auth.owner_session(8065, EMAIL, self.secret):
                     raise RuntimeError("synthetic import failure")
         self.assert_clean()
+
+    def test_a_logout_the_listener_never_answers_cannot_fail_the_finished_run(self):
+        events = []
+        refused = [ConnectionRefusedError("down")] * operator_auth.LOGOUT_ATTEMPTS
+        with self.network(Response(), refused), patch.object(operator_auth.time, "sleep"):
+            with operator_auth.owner_session(8065, EMAIL, self.secret, events.append) as client:
+                self.assertEqual(client.token, TOKEN)
+        self.assertEqual(self.client.attempts, operator_auth.LOGOUT_ATTEMPTS)
+        self.assertIsNone(self.client.token)
+        self.assertEqual([(row["stage"], row["status"]) for row in events], [("logout", "warning")])
+        self.assertNotIn(TOKEN, json.dumps(events))
+
+    def test_a_listener_that_comes_back_during_the_retries_is_logged_out_quietly(self):
+        events = []
+        errors = [ConnectionRefusedError("starting"), http.client.RemoteDisconnected("reset")]
+        with self.network(Response(), errors), patch.object(operator_auth.time, "sleep"):
+            with operator_auth.owner_session(8065, EMAIL, self.secret, events.append):
+                pass
+        self.assertEqual((self.client.attempts, self.client.logouts, events), (3, [TOKEN], []))
+
+    def test_a_logout_failure_never_replaces_the_error_of_the_work(self):
+        errors = [OSError("down")] * operator_auth.LOGOUT_ATTEMPTS
+        with self.network(Response(), errors), patch.object(operator_auth.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "synthetic import failure"):
+                with operator_auth.owner_session(8065, EMAIL, self.secret):
+                    raise RuntimeError("synthetic import failure")
+        self.assertIsNone(self.client.token)
+
+    def test_a_token_the_server_already_forgot_needs_no_warning(self):
+        events = []
+        with self.network(Response(), [MigrationError("mattermost_api_error", status=401)]):
+            with operator_auth.owner_session(8065, EMAIL, self.secret, events.append):
+                pass
+        self.assertEqual((self.client.attempts, events), (1, []))
+
+    def test_the_journal_and_console_keep_the_warning_text(self):
+        from slack_cli.run_log import RunLog
+        with self.network(Response(), [MigrationError("mattermost_api_error", status=500)]):
+            with RunLog("server-import") as log:
+                self.addCleanup(Path(log.path).unlink, missing_ok=True)
+                with operator_auth.owner_session(8065, EMAIL, self.secret, log.progress):
+                    pass
+            rows = [json.loads(line) for line in Path(log.path).read_text().splitlines()]
+        warning = next(row for row in rows if row["stage"] == "logout")
+        self.assertEqual(warning["status"], "warning")
+        self.assertIn("could not be logged out", warning["message"])
+        self.assertIn("could not be logged out", self.captured.getvalue())
 
     def test_failed_http_login_never_uses_response_token_as_authorization(self):
         with self.network(Response(status=401)):

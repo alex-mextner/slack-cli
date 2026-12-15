@@ -239,14 +239,14 @@ def _wait_ready(client, process):
     raise RuntimeError("maintenance_server_readiness_deadline")
 
 
-def _operator_session(credential=None):
+def _operator_session(credential=None, report=None):
     environment = _systemctl(
         "show", SERVICE, "--property=Environment", "--value"
     ).stdout
     port, email, password_file = declared_owner(environment)
     if credential is not None:
         return borrowed_session(port, email, declared_origin(environment), credential)
-    return owner_session(port, email, password_file)
+    return owner_session(port, email, password_file, report)
 
 
 def _preflight(
@@ -320,7 +320,7 @@ def _staged_import(staged, team, execute, progress, identity_map, state_dir,
                    allow_missing, operator_credential, account, *,
                    expected_plan_digest=None, confirm_identity_matches=False):
     upstream = _runtime()
-    session = _operator_session(operator_credential) if operator_credential is not None else _operator_session()
+    session = _operator_session(operator_credential, progress)
     with session as client:
         # The staged archive is untrusted. Parsing it (ZIP, JSON, image decoders) is the
         # exposed surface, so the preview drops to the service account exactly as the

@@ -46,9 +46,11 @@ class RunLog:
                    "downloaded", "unavailable", "resumed", "retry_in_seconds")
         values = {key: event[key] for key in allowed if key in event}
         stage = values.pop("stage", "working")
+        label = safe_text(event.get("message") or stage)
+        if event.get("status") == "warning":
+            values["message"] = label  # a warning is worthless if the journal cannot say it
         self.event(stage, **values)
-        if time.monotonic() - self.last_progress >= 1 or event.get("status") == "done":
-            label = safe_text(event.get("message") or stage)
+        if time.monotonic() - self.last_progress >= 1 or event.get("status") in ("done", "warning"):
             counts = f" {event['completed']}/{event['total']}" if event.get("total") else ""
             self.say(f"[slack-cli] {label}{counts}")
             self.last_progress = time.monotonic()
