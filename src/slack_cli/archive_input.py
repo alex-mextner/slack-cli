@@ -11,6 +11,11 @@ from .migration_common import MigrationError, require, digest_file, timestamp
 
 PREFIX = "slack-archive/"
 JSON_LIMIT = 16 * 1024 * 1024
+# The whole message inventory is held in memory, so it is bounded like every other
+# archive member. The declared size is enforced by the ZIP reader: it never yields more.
+MESSAGES_LIMIT = 1024**3
+# A row must name its channel, timestamp, text and author, so none is shorter than this.
+MIN_MESSAGE_BYTES = 48
 
 
 def safe_member(name):
@@ -167,16 +172,26 @@ class Archive:
             info = self.zip.getinfo(member)
         except KeyError:
             raise MigrationError("archive_member_missing", member=member) from None
+        require(
+            info.file_size <= MESSAGES_LIMIT,
+            "archive_messages_too_large",
+            bytes=info.file_size,
+            limit=MESSAGES_LIMIT,
+        )
+        expected = self.manifest["message_count"]
+        require(
+            expected * MIN_MESSAGE_BYTES <= info.file_size,
+            "archive_message_count_mismatch",
+        )
         with self.zip.open(info) as stream:
             for line in iter(lambda: stream.readline(JSON_LIMIT + 1), b""):
                 require(len(line) <= JSON_LIMIT, "message_line_too_large")
                 require(line.strip(), "empty_message_record")
                 row = parse_json(line)
                 self._add_message(row)
-        require(
-            len(self.messages) == self.manifest.get("message_count"),
-            "archive_message_count_mismatch",
-        )
+                # Stop as soon as the file holds more rows than its manifest declares.
+                require(len(self.messages) <= expected, "archive_message_count_mismatch")
+        require(len(self.messages) == expected, "archive_message_count_mismatch")
 
     def _add_message(self, row):
         object_record(row, "invalid_message_record")

@@ -8,6 +8,7 @@ from unittest.mock import patch
 import zipfile
 
 from PIL import Image
+from slack_cli import archive_input
 from slack_cli.archive_input import Archive, inspect_archive
 from slack_cli.cli import main
 from slack_cli.import_emoji import _image
@@ -77,6 +78,46 @@ class ArchiveBoundaryTests(unittest.TestCase):
         with patch('slack_cli.archive_input.json.loads', side_effect=RecursionError):
             with self.assertRaises(MigrationError):
                 inspect_archive(self.fixture.source)
+
+    def test_message_inventory_size_is_bounded_before_any_row_is_parsed(self):
+        parsed = []
+        original = archive_input.parse_json
+        def spying(data):
+            parsed.append(data)
+            return original(data)
+        with patch.object(archive_input, 'MESSAGES_LIMIT', 64), \
+             patch.object(archive_input, 'parse_json', spying):
+            with self.assertRaisesRegex(MigrationError, 'archive_messages_too_large'):
+                inspect_archive(self.fixture.source)
+        self.assertEqual([row for row in parsed if b'channel_id' in row], [])
+
+    def test_declared_message_count_must_fit_the_inventory_before_parsing(self):
+        self.fixture.manifest['message_count'] = 10**9
+        self.fixture.write()
+        parsed = []
+        original = archive_input.parse_json
+        def spying(data):
+            parsed.append(data)
+            return original(data)
+        with patch.object(archive_input, 'parse_json', spying):
+            with self.assertRaisesRegex(MigrationError, 'archive_message_count_mismatch'):
+                inspect_archive(self.fixture.source)
+        self.assertEqual([row for row in parsed if b'channel_id' in row], [])
+
+    def test_rows_beyond_the_declared_count_stop_the_read_at_once(self):
+        extra = [dict(self.fixture.messages[0], ts='1700000100.00000' + str(index)) for index in range(1, 5)]
+        self.fixture.messages.extend(extra)
+        self.fixture.write()
+        added = []
+        original = Archive._add_message
+        def counting(archive, row):
+            added.append(row['ts'])
+            return original(archive, row)
+        with patch.object(Archive, '_add_message', counting):
+            with self.assertRaisesRegex(MigrationError, 'archive_message_count_mismatch'):
+                inspect_archive(self.fixture.source)
+        # Two rows are declared; the third proves the overflow and nothing after it is read.
+        self.assertEqual(len(added), 3)
 
     def test_image_library_limits_are_validation_errors(self):
         for error in [Image.DecompressionBombError, Image.DecompressionBombWarning]:
