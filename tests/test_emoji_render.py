@@ -59,11 +59,11 @@ class EmojiRenderTests(unittest.TestCase):
         return post
 
     def test_visible_custom_and_builtin_aliases_preserve_provenance(self):
-        text = "Спасибо :party: :celebrate: :approve: :unknown:"
+        text = "Thanks \u00e9\u00e8 :party: :celebrate: :approve: :unknown:"
         post = self.post(text)
         self.assertEqual(
             post["message"],
-            f"Спасибо :{self.custom}: :{self.custom}: :thumbsup: :unknown:",
+            f"Thanks \u00e9\u00e8 :{self.custom}: :{self.custom}: :thumbsup: :unknown:",
         )
         metadata = post["props"]["chatapp_slack_import"]
         self.assertNotEqual(

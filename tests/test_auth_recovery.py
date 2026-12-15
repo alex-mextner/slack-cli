@@ -42,7 +42,7 @@ class AuthorizationRecoveryTests(unittest.TestCase):
     def test_non_ascii_state_is_rejected_without_consuming_request(self):
         attempt = OAuthAttempt(self.config)
         with self.assertRaises(AuthError) as error:
-            attempt.claim("несовпадающий-state", "synthetic-code")
+            attempt.claim("mismatch-\u00e9-state", "synthetic-code")
         self.assertEqual(error.exception.code, "invalid_state")
         self.assertEqual(attempt.claim(attempt.state, "synthetic-code")["code"], "synthetic-code")
 
