@@ -5,6 +5,7 @@ import hashlib
 from urllib.parse import quote
 from .migration_common import require, MigrationError
 from .import_bundle import source_key
+from .slack_identity import is_bot_id, user_kind
 
 
 def destination_team(client, name):
@@ -327,3 +328,53 @@ def verify_source_bindings(archive, users, plans, existing):
             slack_id=row["user_id"],
             target_user_id=post["user_id"],
         )
+
+
+def _recorded_actor(post):
+    actor = post.get("props", {}).get("chatapp_slack_import", {}).get("user_id")
+    return actor if isinstance(actor, str) else None
+
+
+def _recorded_identity(uid, post, accounts):
+    account = accounts.get(post["user_id"])
+    require(account, "destination_identity_missing", slack_id=uid)
+    return {
+        "slack_id": uid,
+        "username": account["username"],
+        "id": account["id"],
+        "email": account.get("email", ""),
+        "new": False,
+        "disabled": bool(account.get("delete_at")),
+        "kind": user_kind(uid, is_bot=is_bot_id(uid)),
+    }
+
+
+def keep_recorded_authors(archive, users, targets, existing):
+    """Keep each existing post with the actor it was imported with.
+
+    Slack can re-attribute an old message between two exports, for example system
+    notices that moved from a bot to the "Slack" user. Native import matches an
+    existing post by time, text and author, so writing it under the new actor would
+    duplicate it. Bind such a row, in place, to the recorded actor, resolving an actor
+    that this archive no longer names to the destination account that authored the
+    post, and return the changes for the operator to review.
+    """
+    accounts = {account["id"]: account for account in targets}
+    changes = []
+    for row in archive.messages.values():
+        post = existing.get(source_key(archive.workspace, row))
+        recorded = _recorded_actor(post) if post else None
+        if recorded is None or recorded == row["user_id"]:
+            continue
+        if recorded not in users:
+            users[recorded] = _recorded_identity(recorded, post, accounts)
+        changes.append(
+            {
+                "channel_id": row["channel_id"],
+                "ts": row["ts"],
+                "source_actor": row["user_id"],
+                "recorded_actor": recorded,
+            }
+        )
+        row["user_id"] = recorded
+    return changes

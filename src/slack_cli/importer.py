@@ -15,6 +15,7 @@ from .import_target import (
     scan_posts,
     selected_messages,
     reconcile_users,
+    keep_recorded_authors,
     verify_channel_workspaces,
     verify_source_bindings,
 )
@@ -77,7 +78,6 @@ class ImportSession:
         self.emoji = prepare_emoji(client, source)
         targets = client.users()
         self.users = resolve_identities(source, targets, identity_map)
-        self.accounts = protected_accounts(targets, self.users)
         self.destination = destination_team(client, team)
         self.channels = channel_plans(source, self.users, team)
         bind_channels(client, source, self.users, self.channels, self.destination)
@@ -89,6 +89,10 @@ class ImportSession:
                 client, source.workspace, self.channels, progress
             )
         verify_historical_workspaces(self.users, self.existing)
+        self.author_changes = keep_recorded_authors(
+            source, self.users, targets, self.existing
+        )
+        self.accounts = protected_accounts(targets, self.users)
         verify_source_bindings(source, self.users, self.channels, self.existing)
         self.memberships = membership_plan(
             client, self.channels, self.users, self.destination, targets
@@ -149,6 +153,11 @@ class ImportSession:
             "conflict_count": len(self.conflicts),
             "conflict_digest": hashlib.sha256(
                 canonical(self.conflicts).encode()
+            ).hexdigest(),
+            "source_author_changes": self.author_changes[:100],
+            "source_author_change_count": len(self.author_changes),
+            "source_author_changes_digest": hashlib.sha256(
+                canonical(self.author_changes).encode()
             ).hexdigest(),
             "missing_attachments": len(_missing_files(self.source)),
             "requires_operator": False,

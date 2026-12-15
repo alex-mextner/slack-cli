@@ -7,6 +7,7 @@ import re
 from .export_api import SlackAPIError, page_cursor
 from .export_records import encode, normalize, profile, timestamp_key, unavailable_profile
 from .export_thread_cache import reuse_complete_thread
+from .slack_identity import is_bot_id
 
 INACCESSIBLE = {"not_in_channel", "channel_not_found", "access_denied", "no_permission",
                 "not_allowed", "restricted_action", "user_not_visible"}
@@ -294,7 +295,7 @@ def collect_profiles(api, state, progress):
 
 
 def resolve_profile(api, uid, hint):
-    if uid.startswith("B"):
+    if is_bot_id(uid):
         if not hint:
             try:
                 hint = api.call("bots.info", bot=uid).get("bot", {})

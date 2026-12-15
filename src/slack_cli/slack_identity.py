@@ -22,3 +22,8 @@ def user_kind(uid, *, is_bot=False):
     if uid in SYSTEM_USER_IDS:
         return "system"
     return "bot" if is_bot else "human"
+
+
+def is_bot_id(uid):
+    """Slack names an integration's bot with a B... ID; people and system users use U... or W..."""
+    return uid.startswith("B")
