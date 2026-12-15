@@ -35,6 +35,9 @@ from .mm_api import Mattermost
 from .operator_command import server_import_command
 from .mmctl import Mmctl, ensure_mmctl
 
+# A job in one of these states is still doing, or about to do, its import.
+ACTIVE_JOB = ("pending", "in_progress")
+
 
 def _notify(progress, stage, message, **extra):
     if progress:
@@ -346,7 +349,7 @@ def _native_job(client, native, bundle, run, progress, binding, before_submit):
     checkpoint = run / "job.json"
     prior_job = _checkpoint_job(client, run, bundle)
     if prior_job is not None:
-        return _wait_with_receipt(client, prior_job["id"], progress, run, bundle)
+        return _wait_with_receipt(client, prior_job["id"], progress, run, bundle, binding)
     native.validate(bundle["path"])
     name = (
         bundle["path"]
@@ -369,19 +372,59 @@ def _native_job(client, native, bundle, run, progress, binding, before_submit):
         before_submit()
         job = _submit_native(client, native, name, run, bundle)
     save_json(checkpoint, {"id": job["id"], "bundle_sha256": bundle["sha256"]})
-    return _wait_with_receipt(client, job["id"], progress, run, bundle)
+    return _wait_with_receipt(client, job["id"], progress, run, bundle, binding)
 
 
-def _wait_with_receipt(client, job_id, progress, run, bundle):
+def _wait_with_receipt(client, job_id, progress, run, bundle, binding):
     try:
         return wait_owned_job(client, job_id, progress)
     except MigrationError as error:
         if _still_running(error):
             pending = run / "pending.json"
-            save_json(pending, {"status": "native_import_pending", "job_id": job_id,
-                                "bundle_sha256": bundle["sha256"], "left_running": True})
+            state = {"status": "native_import_pending", "job_id": job_id,
+                     "bundle_sha256": bundle["sha256"], "left_running": True}
+            save_json(pending, state)
+            save_json(_pending_marker(run, binding), {**state, "receipt": str(pending)})
             error.details["receipt"] = str(pending)
         raise
+
+
+def _pending_marker(run, binding):
+    """Where a job left running is recorded, whatever plan the next run computes.
+
+    The plan digest moves with every message that has been imported, so a retry works in a
+    different run directory than the run that submitted the job. The marker is keyed by
+    what stays the same: operator, team, workspace, archive and server.
+    """
+    identity = {key: value for key, value in binding.items() if key != "plan_digest"}
+    key = hashlib.sha256(canonical(identity).encode()).hexdigest()[:24]
+    return run.parent / ("pending-" + key + ".json")
+
+
+def _find_job(client, job_id):
+    try:
+        return client.request("GET", "/jobs/" + job_id)
+    except MigrationError as error:
+        if error.details.get("status") == 404:
+            return None
+        raise
+
+
+def _refuse_running_import(client, run, binding):
+    """A job an earlier wait left running must finish before another import starts.
+
+    A second job would import again every message the first has not committed yet.
+    """
+    marker = _pending_marker(run, binding)
+    if not marker.exists():
+        return
+    state = json.loads(marker.read_text())
+    job = _find_job(client, state["job_id"])
+    status = job.get("status") if job else None
+    require(status not in ACTIVE_JOB, "native_import_in_progress",
+            job_id=state["job_id"], status=status, receipt=str(marker))
+    suffix = hashlib.sha256(state["job_id"].encode()).hexdigest()[:12]
+    marker.replace(marker.with_name("resolved-" + suffix + ".json"))
 
 
 def _checkpoint_job(client, run, bundle):
@@ -540,6 +583,7 @@ def import_archive(
             count=receipt["missing_attachments"],
         )
         require_confirmed_identities(receipt, confirm_identity_matches)
+        _refuse_running_import(client, run, binding)
         session.prepare_updates(receipt)
         result = (
             _execute(session, me, run, binding, mmctl_binary, allow_missing_attachments)
