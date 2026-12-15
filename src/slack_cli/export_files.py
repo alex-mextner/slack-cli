@@ -97,6 +97,10 @@ def response_range(response, offset):
     return offset
 
 
+class ShortBody(RuntimeError):
+    """A body ended before its declared length; the bytes received so far are a valid prefix."""
+
+
 def write_partial(response, path, offset, info, revision, progress):
     canvas = CanvasHTML(response) if is_canvas(info) else None
     start = response_range(response, offset)
@@ -122,7 +126,7 @@ def write_partial(response, path, offset, info, revision, progress):
         os.fsync(stream.fileno())
     length = response.headers.get("Content-Length")
     if length is not None and received != int(length):
-        raise RuntimeError("attachment response ended before its declared length")
+        raise ShortBody("attachment response ended before its declared length")
     if canvas:
         canvas.finish(response, received)
     elif isinstance(expected, int) and start + received != expected:
@@ -155,7 +159,11 @@ def incomplete_file_retry(error, attempt, part):
     from .export_api import ExportCancelled
     if isinstance(error, (ExportCancelled, FileUnavailable, CanvasRevisionChanged, VideoRevisionChanged)) or attempt == 5:
         raise error
-    part.unlink(missing_ok=True)
+    # http.client reports a Content-Length body cut short as a clean end of data. The
+    # prefix was flushed and its validators saved, so the next attempt resumes with a
+    # Range request; any other failure means the bytes on disk cannot be trusted.
+    if not isinstance(error, ShortBody):
+        part.unlink(missing_ok=True)
     return min(30, 2 ** attempt)
 
 
