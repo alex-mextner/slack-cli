@@ -16,6 +16,7 @@ import zipfile
 
 from .migration_common import digest_file
 from .build_info import runtime_identity
+from .operator_command import server_import_command
 from .transfer_protocol import RECEIVER_SCRIPT
 
 MAX_REPLY = 8192
@@ -180,12 +181,12 @@ def _receipt(archive, target, reply, sha256, size, team, diagnostic):
         raise TransferError("The transfer receipt does not match the selected archive.")
     remote_path = str(PurePosixPath(target["directory"]) / ("slack-archive-" + sha256 + ".zip"))
     # server-import refuses to run unless it is root, as every other emitted command says.
-    command = ["sudo", "slack-cli", "server-import", remote_path, "--team", team]
+    command = server_import_command(remote_path, team)
     return {"status": "transferred", "archive": str(archive), "sha256": sha256, "bytes": size,
             "tool": runtime_identity(),
             "destination": target, "remote_archive": remote_path, "already_present": reply["status"] == "already_present",
-            "server_command": shlex.join(command), "server_execute_command": shlex.join([*command, "--execute", "--plan-digest", "DIGEST_FROM_THE_PREVIEW"]),
-            "operator_ssh_command": shlex.join([*ssh_prefix(target), shlex.join(command)]),
+            "server_command": command, "server_execute_command": command + " --execute --plan-digest DIGEST_FROM_THE_PREVIEW",
+            "operator_ssh_command": shlex.join([*ssh_prefix(target), command]),
             "requires_operator": True, "ssh_log": diagnostic}
 
 

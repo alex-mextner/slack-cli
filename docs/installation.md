@@ -37,8 +37,10 @@ Choose **Prepare migration** to export and inspect the Mattermost plan. An admin
 An ordinary Mattermost member receives an operator handoff instead of an administrator action. The archive remains private on the local computer until it is transferred through an authorized route. On the managed server, the existing operator runs:
 
 ```sh
-slack-cli server-import /absolute/path/to/slack-archive.zip --team glide-vc
+sudo "$HOME/.local/bin/slack-cli" server-import /absolute/path/to/slack-archive.zip --team glide-vc
 ```
+
+The launcher is addressed by path because `sudo` runs commands with its own restricted `secure_path`, which does not include per-user directories; a bare `sudo slack-cli` is "command not found". Your shell expands `$HOME` to the operator's own home before `sudo` starts. Every command this utility prints for the operator uses this form; for a different installation, substitute its absolute path.
 
 That command previews the import and prints its `plan_digest`. After reviewing it, the operator runs the same command with `--execute --plan-digest DIGEST_FROM_THE_PREVIEW`; authors matched to an existing active account only by the archive's email also need `--confirm-identity-matches` or an identity map row. Running the utility never grants a member administrator privileges.
 

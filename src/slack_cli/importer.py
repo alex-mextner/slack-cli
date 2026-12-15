@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-import shlex
 from .archive_input import Archive, inspect_archive
 from .import_bundle import write_bundle, validate_native_posts
 from .import_channels import channel_plans
@@ -33,6 +32,7 @@ from .migration_common import (
     MigrationError,
 )
 from .mm_api import Mattermost
+from .operator_command import server_import_command
 from .mmctl import Mmctl, ensure_mmctl
 
 
@@ -50,10 +50,7 @@ def _operator_plan(archive, server_url, team):
         "server": server_url,
         "team": team,
         "message": "Native historical import requires a Mattermost system administrator or the managed server operator.",
-        "server_command": "sudo slack-cli server-import "
-        + shlex.quote(str(Path(archive).absolute()))
-        + " --team "
-        + shlex.quote(team),
+        "server_command": server_import_command(Path(archive).absolute(), team),
     }
 
 

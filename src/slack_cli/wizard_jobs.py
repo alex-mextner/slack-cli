@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shlex
 import tempfile
 import threading
 import time
@@ -17,6 +16,7 @@ import time
 from . import auth
 from .auth_config import DEFAULT_MM_ORIGIN, DEFAULT_WORKSPACE, canonical_origin
 from .auth_http import AuthError
+from .operator_command import server_import_command
 
 
 def state_root():
@@ -283,8 +283,7 @@ class MigrationJobs:
                                 expected_plan_digest=parameters.get("expected_plan_digest") if execute else None,
                                 confirm_identity_matches=confirmed and execute)
         if result.get("source_updates") and not result.get("server_command"):
-            result["server_command"] = shlex.join(["sudo", "slack-cli", "server-import", str(archive),
-                                                   "--team", parameters["team"]])
+            result["server_command"] = server_import_command(archive, parameters["team"])
         with self.lock:
             status = "completed" if execute else "preview"
             if execute and (summary.get("unavailable") or result.get("status") == "complete_with_exceptions"):
