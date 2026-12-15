@@ -109,11 +109,16 @@ def _find_channel(plan, regular, team):
 
 
 def _workspace_channel_proofs(archive, posts):
+    """Which destination channels hold history of this workspace's Slack channels.
+
+    Only a post that carries the key of a message this archive itself describes can vouch:
+    the time of such a post is a past time only an administrator can set, so no member can
+    make a channel of their own look like the import's.
+    """
     proven = set()
-    for post in posts.values():
-        source = post.get("props", {}).get("chatapp_slack_import", {})
-        if source.get("workspace_id") == archive.workspace:
-            proven.add((source.get("channel_id"), post["channel_id"]))
+    for (workspace, channel, ts), post in posts.items():
+        if workspace == archive.workspace and (channel, ts) in archive.messages:
+            proven.add((channel, post["channel_id"]))
     return proven
 
 

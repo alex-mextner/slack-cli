@@ -5,7 +5,7 @@ import unittest
 
 from slack_cli.import_channels import channel_plans, channel_record
 from slack_cli.import_target import bind_channels, scan_posts, verify_channel_workspaces
-from slack_cli.migration_common import MigrationError
+from slack_cli.migration_common import MigrationError, timestamp
 
 WORKSPACE, SOURCE = "TEXAMPLE1", "CCANVAS01"
 TEAM = {"id": "t"*26, "name": "glide-vc"}
@@ -16,11 +16,10 @@ USERS = {"UOWNER01": {"id": OWNER, "username": "owner"},
          "UMEMBER1": {"id": MEMBER, "username": "member"}}
 
 
-def post(workspace=WORKSPACE, *, channel=SOURCE, target=TARGET["id"]):
-    return {"id": "p"*26, "channel_id": target, "create_at": 1700000000000,
+def post(workspace=WORKSPACE, *, channel=SOURCE, target=TARGET["id"], ts="1700000000.000001"):
+    return {"id": "p"*26, "channel_id": target, "create_at": timestamp(ts)[1],
             "props": {"chatapp_slack_import": {
-                "workspace_id": workspace, "channel_id": channel,
-                "ts": "1700000000.000001"}}}
+                "workspace_id": workspace, "channel_id": channel, "ts": ts}}}
 
 
 class Client:
@@ -50,6 +49,7 @@ class LegacyChannelBindingTests(unittest.TestCase):
         self.client = Client()
         self.archive = SimpleNamespace(
             workspace=WORKSPACE, owner="UOWNER01",
+            messages={(SOURCE, "1700000000.000001"): {}},
             conversations={SOURCE: {"id": SOURCE, "name": "current-source-name",
                                    "type": "Private Channel",
                                    "members": ["UOWNER01", "UMEMBER1"]}})
@@ -99,6 +99,14 @@ class LegacyChannelBindingTests(unittest.TestCase):
                 verify_channel_workspaces(
                     self.client, self.archive, USERS, self.plans, TEAM, {})
             self.assertEqual(raised.exception.code, "legacy_channel_workspace_unverified")
+
+    def test_a_marker_for_a_message_the_archive_does_not_describe_proves_nothing(self):
+        # A member can post, and mark the post with any channel and a time that is the post's
+        # own, but only an administrator can make that time one of the archive's past times.
+        self.client.saved_posts = [post(ts="1700000999.000001")]
+        with self.assertRaises(MigrationError) as raised:
+            self.bind()
+        self.assertEqual(raised.exception.code, "legacy_channel_workspace_unverified")
 
     def test_wrong_source_channel_cannot_prove_binding(self):
         self.client.saved_posts = [post(channel="COTHER01")]
