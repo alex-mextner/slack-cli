@@ -4,17 +4,48 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-from .migration_common import require
+from .migration_common import MigrationError, require
 from .slack_identity import SYSTEM_USER_IDS
 
 USERNAME = re.compile(r"[a-z][a-z0-9._-]{2,63}\Z")
+
+
+def _identity_row(row):
+    """One mapping row: a username, or an object whose username and target ID are text."""
+    if isinstance(row, str):
+        row = {"username": row}
+    require(isinstance(row, dict), "invalid_identity_map")
+    for key in ("username", "target_existing_user_id"):
+        require(row.get(key) is None or isinstance(row[key], str), "invalid_identity_map")
+    return row
+
+
+def _listed_rows(rows):
+    """The earlier list form: one object per Slack user.
+
+    It names the user as slack_id (or slack_user_id) and the Mattermost account as
+    username (or target_username).
+    """
+    result = {}
+    for row in rows:
+        require(isinstance(row, dict), "invalid_identity_map")
+        uid = row.get("slack_id", row.get("slack_user_id"))
+        require(isinstance(uid, str) and bool(uid) and uid not in result, "invalid_identity_map")
+        username = row.get("username", row.get("target_username"))
+        result[uid] = _identity_row({**row, **({} if username is None else {"username": username})})
+    return result
 
 
 def load_mapping(value, archive):
     if value is None:
         return {}
     if isinstance(value, (str, Path)):
-        value = json.loads(Path(value).read_text(encoding="utf-8"))
+        try:
+            value = json.loads(Path(value).read_text(encoding="utf-8"))
+        except ValueError:
+            raise MigrationError("invalid_identity_map") from None
+    if isinstance(value, list):
+        return _listed_rows(value)
     require(isinstance(value, dict), "invalid_identity_map")
     require(
         value.get("workspace_id", archive.workspace) == archive.workspace,
@@ -24,14 +55,13 @@ def load_mapping(value, archive):
         value.get("owner_slack_id", archive.owner) == archive.owner,
         "identity_owner_mismatch",
     )
-    rows = value.get("users", value)
+    rows = value.get("users")
+    if rows is None:
+        rows = {k: v for k, v in value.items() if k not in ("workspace_id", "owner_slack_id")}
     if isinstance(rows, list):
-        return {row["slack_id"]: row for row in rows}
+        return _listed_rows(rows)
     require(isinstance(rows, dict), "invalid_identity_map")
-    return {
-        uid: {"username": row} if isinstance(row, str) else row
-        for uid, row in rows.items()
-    }
+    return {uid: _identity_row(row) for uid, row in rows.items()}
 
 
 def source_users(archive):
