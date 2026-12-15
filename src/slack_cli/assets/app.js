@@ -58,6 +58,11 @@ function renderNotice(id, message) {
   node.hidden=!message;
   if (node.textContent!==message) node.textContent=message;
 }
+// A live region announces every rewrite, even of the same text, so only a change is written.
+function setText(id, text) {
+  const node=$(id);
+  if (node.textContent!==text) node.textContent=text;
+}
 function fields(strict=false) {
   const raw = $("identity-map").value.trim();
   const result = {
@@ -380,12 +385,13 @@ function jobProgressText(job,event) {
 function renderJob() {
   const job=latest.job;
   $("progress-card").hidden=job.status==="idle";
-  $("job-badge").textContent=statuses[job.status]||job.status;
-  $("job-badge").className="job-badge"+(["completed","transferred"].includes(job.status)?" done":"");
+  setText("job-badge",statuses[job.status]||job.status);
+  const badge="job-badge"+(["completed","transferred"].includes(job.status)?" done":"");
+  if ($("job-badge").className!==badge) $("job-badge").className=badge;
   const event=job.progress || {};
   const active=job.status==="running";
   const [label,detail]=jobProgressText(job,event);
-  $("progress-label").textContent=label;
+  setText("progress-label",label);
   $("progress-detail").textContent=detail;
   renderProgressBar(active?event:{},active);
   renderJobActions(job);renderPreview(job);renderJobDetails(job);

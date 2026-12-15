@@ -92,8 +92,8 @@
       <p class="hint">Exports can resume from saved progress after an interruption. Mattermost history changes only after you confirm the import.</p>
     </section>
     <section id="progress-card" class="card" aria-labelledby="progress-heading" hidden>
-      <div class="section-heading"><span class="step" id="progress-step">3</span><h2 id="progress-heading">Migration progress</h2><span id="job-badge" class="job-badge"></span></div>
-      <div class="progress-line"><strong id="progress-label">Preparing</strong><span id="progress-count"></span></div>
+      <div class="section-heading"><span class="step" id="progress-step">3</span><h2 id="progress-heading">Migration progress</h2><span id="job-badge" class="job-badge" role="status" aria-live="polite" aria-atomic="true"></span></div>
+      <div class="progress-line"><strong id="progress-label" role="status" aria-live="polite" aria-atomic="true">Preparing</strong><span id="progress-count"></span></div>
       <progress id="progress-bar" aria-label="Operation progress"></progress>
       <p id="progress-detail" class="hint"></p>
       <div id="job-error" class="notice error" role="alert" hidden></div>

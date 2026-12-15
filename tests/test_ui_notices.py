@@ -314,6 +314,21 @@ class WizardNoticeTests(unittest.TestCase):
         self.assertEqual(self.browser("get", "text", "#job-badge"), "Import still running")
         self.assertEqual(self.browser("eval", 'document.getElementById("job-error").hidden'), "true")
 
+    def test_status_changes_are_announced_politely_and_only_when_they_change(self):
+        for identifier in ("job-badge", "progress-label"):
+            self.assertEqual(self.browser("eval", 'document.getElementById("' + identifier + '").getAttribute("aria-live")'),
+                             '"polite"')  # eval prints a string as JSON
+        self.browser("eval", 'window.__announcements=0; for (const id of ["job-badge","progress-label"]) '
+                     'new MutationObserver(rows=>{window.__announcements+=rows.length}).observe('
+                     'document.getElementById(id),{subtree:true,childList:true,characterData:true}); 0')
+        # Two more polls of an unchanged status: nothing is rewritten, so nothing is re-announced.
+        self.change_job("preview", "preview")
+        self.change_job("preview", "preview")
+        self.assertEqual(self.browser("eval", "window.__announcements"), "0")
+        self.change_job("error", "history")
+        self.assertEqual(self.browser("get", "text", "#progress-label"), "Operation stopped")
+        self.assertNotEqual(self.browser("eval", "window.__announcements"), "0")
+
     def change_job(self, status, stage, **extra):
         with self.fixture.changed:
             before = self.fixture.status_reads
