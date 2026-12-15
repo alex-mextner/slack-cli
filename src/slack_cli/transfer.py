@@ -179,7 +179,8 @@ def _receipt(archive, target, reply, sha256, size, team, diagnostic):
     if reply.get("sha256") != sha256 or reply.get("bytes") != size:
         raise TransferError("The transfer receipt does not match the selected archive.")
     remote_path = str(PurePosixPath(target["directory"]) / ("slack-archive-" + sha256 + ".zip"))
-    command = ["slack-cli", "server-import", remote_path, "--team", team]
+    # server-import refuses to run unless it is root, as every other emitted command says.
+    command = ["sudo", "slack-cli", "server-import", remote_path, "--team", team]
     return {"status": "transferred", "archive": str(archive), "sha256": sha256, "bytes": size,
             "tool": runtime_identity(),
             "destination": target, "remote_archive": remote_path, "already_present": reply["status"] == "already_present",
