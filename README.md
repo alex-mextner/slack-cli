@@ -118,6 +118,16 @@ The Slack Markdown renderer and managed maintenance design preserve behavior fro
 
 Release completion requires the recorded reviews and green native acceptance results. Live workspace authorization and source completeness are reported separately from synthetic fixture coverage.
 
+## Tests
+
+From the repository root, with the package installed (`pip install .` or `pip install -e .`), run the regression suite:
+
+```sh
+python -m unittest discover -s tests -p 'test_*.py'
+```
+
+CI runs the same command against the installed wheel in a clean environment. The suite uses synthetic fixtures only and needs no external services, credentials, or converter checkout.
+
 ## Membership effects
 
 The import preview lists each missing active channel membership and the native audit notice Mattermost will record when it is added. Joining a destination team also follows that team's configured default public-channel membership rules; those effects appear in the same preview. These notices describe the migration-time membership action. Historical messages retain their original authors and timestamps.
