@@ -49,6 +49,12 @@ class ExistingWizardTests(unittest.TestCase):
         actual={"pid":123,"nonce":"wrong"}
         self.assertIsNone(existing_instance(self.app.store,expected_origin=self.app.origin,probe=lambda _:actual))
 
+    def test_non_ascii_nonce_from_listener_is_a_mismatch_not_a_crash(self):
+        record=existing_instance(self.app.store,expected_origin=self.app.origin)
+        actual={key:record[key] for key in ("pid","process_start","profile_root")}
+        actual["nonce"]="caf\u00e9"
+        self.assertIsNone(existing_instance(self.app.store,expected_origin=self.app.origin,probe=lambda _:actual))
+
     def test_changed_process_identity_is_not_probed(self):
         with patch("slack_cli.wizard_instance.process_identity",return_value="different"), patch(
                 "slack_cli.wizard_instance.probe_instance") as probe:

@@ -1,7 +1,6 @@
 """Safely reopen a running local wizard belonging to the same private profile."""
 from __future__ import annotations
 
-import hmac
 import http.client
 import json
 import os
@@ -14,6 +13,7 @@ from urllib.parse import urlsplit
 
 from .auth_config import CALLBACK_PORT
 from .auth_http import AuthError
+from .wizard_security import same_secret
 
 INSTANCE_FILE = "wizard-instance.json"
 LOCAL_ORIGIN = f"http://localhost:{CALLBACK_PORT}"
@@ -116,7 +116,7 @@ def existing_instance(store, *, expected_origin=LOCAL_ORIGIN, probe=probe_instan
         return None
     if any(actual.get(key) != record.get(key) for key in ("pid", "process_start", "profile_root")):
         return None
-    if not hmac.compare_digest(str(actual.get("nonce", "")), record["nonce"]):
+    if not same_secret(str(actual.get("nonce", "")), record["nonce"]):
         return None
     return record
 
@@ -141,5 +141,5 @@ def request_launch(record):
 
 def remove_instance(app):
     record = _read_instance(app.store)
-    if record and hmac.compare_digest(str(record.get("nonce", "")), app.instance_nonce):
+    if record and same_secret(str(record.get("nonce", "")), app.instance_nonce):
         (app.store.root / INSTANCE_FILE).unlink(missing_ok=True)

@@ -86,5 +86,14 @@ class WizardHTTPTests(unittest.TestCase):
         self.assertEqual(status,400)
         self.assertIn("error",json.loads(body))
 
+    def test_non_ascii_authorization_is_refused_instead_of_dropping_the_connection(self):
+        # http.server decodes header bytes as Latin-1, so a non-ASCII value reaches the check.
+        spoofed = {"Authorization": "Bearer \u00e9\u00e8", "Origin": self.app.origin,
+                   "Content-Type": "application/json"}
+        self.assertEqual(self.request("/api/status", headers=spoofed)[0], 403)
+        self.assertEqual(self.request("/api/logout", method="POST", headers=spoofed,
+                                      body=json.dumps({"provider": "slack"}))[0], 403)
+        self.assertEqual(self.request("/api/status", headers=self.authenticated())[0], 200)
+
 if __name__ == "__main__":
     unittest.main()
