@@ -4,10 +4,11 @@ from __future__ import annotations
 import json
 import re
 
+from .slack_identity import SYSTEM_USER, user_kind
+
 SOURCE_ID = re.compile(r"[A-Z][A-Z0-9]+")
 TIMESTAMP = re.compile(r"[0-9]+\.[0-9]{6}")
 USER_MENTION = re.compile(r"<@([UW][A-Z0-9]+)(?:\|[^>]*)?>")
-SYSTEM_USER = "SLACK_SYSTEM"
 
 
 def encode(value):
@@ -74,11 +75,12 @@ def profile(row):
             "display_name": details.get("display_name") or "",
             "email": details.get("email") or "", "profile": details,
             "deleted": bool(row.get("deleted")), "is_bot": bool(row.get("is_bot")),
-            "kind": "bot" if row.get("is_bot") else "human",
+            "kind": user_kind(row["id"], is_bot=row.get("is_bot")),
             "team_id": row.get("team_id"), "slack_raw": row}
 
 
-def unavailable_profile(uid, *, kind="human", name=None, raw=None):
+def unavailable_profile(uid, *, kind=None, name=None, raw=None):
+    kind = kind or user_kind(uid)
     return {"id": uid, "name": name or uid, "real_name": name or uid,
             "display_name": name or uid, "email": "", "profile": {},
             "deleted": True, "is_bot": kind != "human", "kind": kind,

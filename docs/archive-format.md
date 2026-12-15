@@ -92,6 +92,7 @@ User records preserve original IDs. Human, bot, and anonymous system identities 
 - Human and bot-user records preserve the actual Slack profile, available email, deactivation flag and `slack_raw`.
 - Raw `B…` bot authors remain `B…` with `kind: "bot"`; they are never attributed to the exporter.
 - An event without any source actor uses `SLACK_SYSTEM` with `kind: "system"`.
+- Slack's own users `USLACKBOT` (Slackbot) and `USLACK` (the "Slack" notification user) keep their Slack profile but have `kind: "system"`. Slack lists them as ordinary non-bot users, yet their messages appear in direct conversations they are not members of. An importer applies the same classification to archives that stored them as `human`.
 - Unavailable profiles carry `profile_unavailable: true`; an importer must require an explicit identity decision or create a disabled historical identity.
 
 ## Message records

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 from .migration_common import require
+from .slack_identity import SYSTEM_USER_IDS
 
 USERNAME = re.compile(r"[a-z][a-z0-9._-]{2,63}\Z")
 
@@ -46,9 +47,9 @@ def source_users(archive):
         for reaction in row.get("reactions", []):
             referenced.update(reaction.get("users", []))
     for uid in referenced:
-        users[uid] = archive.users.get(
-            uid, {"id": uid, "kind": "system" if uid == "SLACK_SYSTEM" else "human"}
-        )
+        row = archive.users.get(uid, {"id": uid, "kind": "human"})
+        # Exports written before Slack's own users were classified store them as people.
+        users[uid] = {**row, "kind": "system"} if uid in SYSTEM_USER_IDS else row
     return users
 
 

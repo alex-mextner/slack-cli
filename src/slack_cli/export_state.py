@@ -9,7 +9,8 @@ import os
 from pathlib import Path
 import sqlite3
 
-from .export_records import SYSTEM_USER, USER_MENTION, encode, unavailable_profile
+from .export_records import USER_MENTION, encode, unavailable_profile
+from .slack_identity import SYSTEM_USER
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);

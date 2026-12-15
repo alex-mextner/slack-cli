@@ -7,6 +7,7 @@ from .import_bundle import write_bundle
 from .import_channels import channel_plans
 from .import_identity import load_mapping, USERNAME
 from .migration_common import require
+from .slack_identity import user_kind
 
 
 def convert(archive, identities, output, allow_missing_attachments=False):
@@ -35,7 +36,7 @@ def convert(archive, identities, output, allow_missing_attachments=False):
                 "id": row.get("target_existing_user_id"),
                 "new": False,
                 "disabled": False,
-                "kind": "human",
+                "kind": user_kind(uid),
             }
         require(
             all(row["user_id"] in users for row in source.messages.values()),
