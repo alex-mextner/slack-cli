@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import hashlib
+import re
 from urllib.parse import quote
 from .migration_common import require, timestamp, MigrationError
 from .import_bundle import source_key
@@ -58,13 +59,23 @@ def _channel_named(plan, regular, team, name):
     return matches[0] if matches else None
 
 
+def _marks(channel, marker):
+    """Whether the channel's purpose carries the import marker as a whole token.
+
+    A person may add a note after the marker, but "... conversation C1" must not claim a
+    channel marked "... conversation C10".
+    """
+    pattern = r"(?<![A-Za-z0-9])" + re.escape(marker) + r"(?![A-Za-z0-9])"
+    return re.search(pattern, channel.get("purpose") or "") is not None
+
+
 def _scoped_channel(plan, regular, team):
     plan["name"] = (
         "slack-" + plan["workspace_id"].lower() + "-" + plan["source_id"].lower()
     )[:64]
     target = _channel_named(plan, regular, team, plan["name"])
     require(
-        not target or plan["purpose"] in target.get("purpose", ""),
+        not target or _marks(target, plan["purpose"]),
         "unbound_destination_channel",
     )
     return target
@@ -89,10 +100,9 @@ def _find_channel(plan, regular, team):
     target = _channel_named(plan, regular, team, plan["name"])
     if not target:
         return _legacy_channel_by_source(plan, regular, team)
-    if plan["purpose"] in target.get("purpose", ""):
+    if _marks(target, plan["purpose"]):
         return target
-    legacy = "Historical Slack conversation " + plan["source_id"]
-    if legacy in target.get("purpose", ""):
+    if _marks(target, "Historical Slack conversation " + plan["source_id"]):
         plan["needs_workspace_proof"] = True
         return target
     return _scoped_channel(plan, regular, team)

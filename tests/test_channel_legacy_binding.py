@@ -150,5 +150,54 @@ class LegacyChannelBindingTests(unittest.TestCase):
         self.assertFalse(changed)
 
 
+class PurposeTokenTests(unittest.TestCase):
+    """The purpose marker names a source conversation as a whole token, not as a prefix."""
+
+    SCOPED = "slack-" + WORKSPACE.lower() + "-" + SOURCE.lower()
+    MARKER = "Historical Slack workspace " + WORKSPACE + " conversation " + SOURCE
+
+    def setUp(self):
+        self.archive = SimpleNamespace(
+            workspace=WORKSPACE, owner="UOWNER01",
+            conversations={SOURCE: {"id": SOURCE, "name": "current-source-name",
+                                   "type": "Private Channel", "members": ["UOWNER01", "UMEMBER1"]}})
+        self.plans = channel_plans(self.archive, USERS, TEAM["name"])
+        self.client = Client()
+
+    def channel(self, name, purpose, identifier):
+        return {**TARGET, "id": identifier * 26, "name": name, "purpose": purpose}
+
+    def bind(self, *channels):
+        self.client.regular = list(channels)
+        bind_channels(self.client, self.archive, USERS, self.plans, TEAM)
+        return self.plans[SOURCE]
+
+    def test_a_channel_with_the_scoped_name_but_marked_for_a_longer_id_is_not_bound(self):
+        with self.assertRaises(MigrationError) as raised:
+            self.bind(self.channel("current-source-name", "an unrelated purpose", "a"),
+                      self.channel(self.SCOPED, self.MARKER + "0", "b"))
+        self.assertEqual(raised.exception.code, "unbound_destination_channel")
+
+    def test_a_note_after_the_marker_still_binds_the_channel(self):
+        plan = self.bind(self.channel("current-source-name", self.MARKER + " - renamed by hand", "a"))
+        self.assertEqual(plan["target_id"], "a" * 26)
+
+    def test_a_marker_inside_a_longer_word_is_not_a_marker(self):
+        for purpose in ("X" + self.MARKER, self.MARKER + "X"):
+            with self.subTest(purpose=purpose):
+                self.plans = channel_plans(self.archive, USERS, TEAM["name"])
+                plan = self.bind(self.channel("current-source-name", purpose, "a"))
+                self.assertNotIn("target_id", plan)  # a new, scoped channel, not this one
+                self.assertEqual(plan["name"], self.SCOPED)
+
+    def test_the_older_marker_is_read_the_same_way(self):
+        legacy = "Historical Slack conversation " + SOURCE
+        plan = self.bind(self.channel("current-source-name", legacy + " (kept)", "a"))
+        self.assertTrue(plan["needs_workspace_proof"])
+        self.plans = channel_plans(self.archive, USERS, TEAM["name"])
+        plan = self.bind(self.channel("current-source-name", legacy + "0", "a"))
+        self.assertNotIn("target_id", plan)
+
+
 if __name__ == "__main__":
     unittest.main()
