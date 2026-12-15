@@ -191,7 +191,6 @@ class ServiceFileIdentityTests(unittest.TestCase):
              patch.object(server_import, "_native_client", return_value=self.root / "mmctl"), \
              patch.object(server_import, "_maintenance", return_value=nullcontext({})), \
              patch.object(server_import, "_server", return_value=nullcontext(self.root / "local.socket")), \
-             patch.object(server_import, "_signal_cleanup", return_value=nullcontext()), \
              patch.object(server_import, "import_archive", return_value={"status": "complete"}), \
              patch.object(server_import, "_active", return_value=True):
             return server_import._run(self.source, "glide-vc", None, None, self.root,

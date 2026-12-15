@@ -5,7 +5,6 @@ import io
 import json
 import os
 from pathlib import Path
-import signal
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -123,17 +122,6 @@ class ConsoleHangup(unittest.TestCase):
     def test_a_receipt_printed_to_a_closed_pipe_is_not_an_error(self):
         with redirect_stdout(Gone()):
             cli_actions.output({"status": "complete"})
-
-
-class Hangup(unittest.TestCase):
-    def test_a_hangup_is_ignored_while_term_and_int_still_stop_the_run(self):
-        before = {number: signal.getsignal(number) for number in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)}
-        with server_import._signal_cleanup():
-            signal.raise_signal(signal.SIGHUP)
-            for number in (signal.SIGTERM, signal.SIGINT):
-                with self.assertRaisesRegex(InterruptedError, "server_import_interrupted"):
-                    signal.raise_signal(number)
-        self.assertEqual({number: signal.getsignal(number) for number in before}, before)
 
 
 class FailureReceipt(unittest.TestCase):

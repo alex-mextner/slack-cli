@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import pwd
 import shutil
-import signal
 import stat
 import subprocess
 import tempfile
@@ -21,6 +20,7 @@ from .mmctl_compat import binary_identity
 from .mm_api import Mattermost
 from .mmctl import ensure_mmctl
 from .operator_auth import declared_owner, declared_origin, owner_session, borrowed_session
+from .operator_interrupts import INTERRUPTS, routed
 from .operator_staging import PREVIEW, service_lock, staged_archive
 
 SERVICE = "chatapp.service"
@@ -29,6 +29,8 @@ SOCKET = Path("/run/chatapp/local.socket")
 STATE = Path("/persist/var/lib/chatapp")
 CONFIG = STATE / "config/config.json"
 LIMIT = 512 * 1024 * 1024
+RESTORE_ATTEMPTS = 3
+RESTORE_PAUSE = 5
 
 
 def _systemctl(*arguments, check=True):
@@ -40,6 +42,9 @@ def _systemctl(*arguments, check=True):
         text=True,
         timeout=360,
         check=check,
+        # Its own session: a Ctrl+C at the terminal must not reach a service action that
+        # is stopping or restoring ChatApp.
+        start_new_session=True,
     )
 
 
@@ -92,6 +97,18 @@ def _backup_after(stopped_at):
     return {key: value[key] for key in ("name", "archive", "snapshot")}
 
 
+def _restore_service():
+    """Start ChatApp again and prove it runs; a failed start is retried, never skipped."""
+    for attempt in range(RESTORE_ATTEMPTS):
+        with contextlib.suppress(subprocess.SubprocessError, OSError):
+            _systemctl("start", SERVICE)
+        if _active(SERVICE):
+            return
+        if attempt + 1 < RESTORE_ATTEMPTS:
+            time.sleep(RESTORE_PAUSE)
+    raise MigrationError("chatapp_service_restore_failed")
+
+
 @contextmanager
 def _maintenance(progress):
     timer_active, service_stopped = _active(TIMER), False
@@ -105,7 +122,8 @@ def _maintenance(progress):
         )
         stopped_at = time.time()
         service_stopped = True
-        _systemctl("stop", SERVICE)
+        with INTERRUPTS.waiting():
+            _systemctl("stop", SERVICE)
         require(not _active(SERVICE), "chatapp_service_still_active")
         yield _backup_after(stopped_at)
     finally:
@@ -114,8 +132,7 @@ def _maintenance(progress):
                 try:
                     _notify(progress, "restore", "Starting the managed ChatApp service")
                 finally:
-                    _systemctl("start", SERVICE)
-                    require(_active(SERVICE), "chatapp_service_restore_failed")
+                    _restore_service()
         finally:
             if timer_active:
                 _systemctl("start", TIMER)
@@ -134,26 +151,6 @@ def _as_user(account):
         os.seteuid(uid)
         os.setegid(gid)
         os.setgroups(groups)
-
-
-@contextmanager
-def _signal_cleanup():
-    interrupting = (signal.SIGTERM, signal.SIGINT)
-    previous = {number: signal.getsignal(number) for number in (*interrupting, signal.SIGHUP)}
-
-    def interrupted(number, frame):
-        raise InterruptedError("server_import_interrupted")
-
-    try:
-        for number in interrupting:
-            signal.signal(number, interrupted)
-        # A dropped SSH session or a closed terminal says nothing about the import. It
-        # carries on, restores ChatApp and writes its receipt; only TERM and INT stop it.
-        signal.signal(signal.SIGHUP, signal.SIG_IGN)
-        yield
-    finally:
-        for number, handler in previous.items():
-            signal.signal(number, handler)
 
 
 def _local_config(source, workspace):
@@ -182,6 +179,22 @@ def _local_config(source, workspace):
     return value
 
 
+def _stop_server(process):
+    """End the isolated server for certain: ask, wait, then insist.
+
+    Nothing in here may skip the kill, whatever the wait or the request to stop raises.
+    """
+    with contextlib.suppress(Exception):
+        process.terminate()
+    try:
+        process.wait(timeout=60)
+    except Exception:
+        with contextlib.suppress(Exception):
+            process.kill()
+        with contextlib.suppress(Exception):
+            process.wait(timeout=10)
+
+
 @contextmanager
 def _server(upstream, source_config, workspace, account):
     config = workspace / "config.json"
@@ -208,6 +221,9 @@ def _server(upstream, source_config, workspace, account):
                 user=account.pw_uid,
                 group=account.pw_gid,
                 extra_groups=[],
+                # Its own session: a Ctrl+C at the terminal reaches only this command,
+                # which decides when the server may go.
+                start_new_session=True,
             )
             client = Mattermost(
                 "http://127.0.0.1:18074", local_socket=workspace / "local.socket"
@@ -216,26 +232,22 @@ def _server(upstream, source_config, workspace, account):
             yield workspace / "local.socket"
     finally:
         if process:
-            process.terminate()
-            try:
-                process.wait(timeout=60)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=10)
-        with _as_user(account):
+            _stop_server(process)
+        with _as_user(account), contextlib.suppress(OSError):
             config.unlink(missing_ok=True)
 
 
 def _wait_ready(client, process):
     deadline = time.monotonic() + 120
-    while time.monotonic() < deadline:
-        require(process.poll() is None, "maintenance_server_exited")
-        try:
-            if client.request("GET", "/system/ping").get("status") == "OK":
-                return
-        except (OSError, ValueError):
-            pass
-        time.sleep(0.25)
+    with INTERRUPTS.waiting():
+        while time.monotonic() < deadline:
+            require(process.poll() is None, "maintenance_server_exited")
+            try:
+                if client.request("GET", "/system/ping").get("status") == "OK":
+                    return
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.25)
     raise RuntimeError("maintenance_server_readiness_deadline")
 
 
@@ -325,7 +337,7 @@ def _staged_import(staged, team, execute, progress, identity_map, state_dir,
         # The staged archive is untrusted. Parsing it (ZIP, JSON, image decoders) is the
         # exposed surface, so the preview drops to the service account exactly as the
         # real import does; root keeps only staging, the lock and the service actions.
-        with _as_user(account):
+        with _as_user(account), INTERRUPTS.waiting():
             preview = _preflight(staged.path, team, upstream, client, progress, identity_map,
                                  staged.directory / PREVIEW, execute, allow_missing)
         require(preview["archive_sha256"] == staged.sha256, "operator_archive_changed")
@@ -360,7 +372,7 @@ def server_import(
     require(not execute or expected_plan_digest is not None, "server_import_plan_digest_required")
     if expected_plan_digest is not None:
         reviewed_plan_digest(expected_plan_digest)
-    with _signal_cleanup(), service_lock() as runtime:
+    with routed(), service_lock() as runtime:
         require(SOCKET.is_socket() and CONFIG.is_file(), "managed_chatapp_required")
         account = pwd.getpwnam("chatapp")
         mapping = _identity_mapping(identity_map)
@@ -418,7 +430,7 @@ def _native_client(workspace, account, version, progress, upstream=None):
     accepts exactly those builds, so a client it would refuse is refused here, with an error
     that says so, while ChatApp is still running.
     """
-    with _as_user(account):
+    with _as_user(account), INTERRUPTS.waiting():
         client = None if upstream is None else _bundled_mmctl(upstream, version)
         if client is None:
             client = _installed_client(version, workspace / "native-client", progress)
@@ -429,9 +441,9 @@ def _native_client(workspace, account, version, progress, upstream=None):
 def _import_in_maintenance(source, team, progress, identity_map, upstream, workspace, account,
                            native_client, allow_missing_attachments, access_token, plan_digest,
                            confirm_identity_matches, original):
-    with _signal_cleanup(), _maintenance(progress) as backup:
+    with _maintenance(progress) as backup:
         with _server(upstream, json.loads(original), workspace, account) as local_socket:
-            with _as_user(account):
+            with _as_user(account), INTERRUPTS.waiting():
                 receipt = import_archive(
                     source,
                     "http://127.0.0.1:18074",

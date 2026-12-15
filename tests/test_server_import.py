@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext, redirect_stderr
+import signal
 import hashlib
 import io
 import json
@@ -18,6 +19,7 @@ from slack_cli import server_import as maintenance
 DIGEST = "d" * 64
 from slack_cli import mmctl
 from slack_cli.mmctl_compat import binary_identity
+from slack_cli.operator_interrupts import INTERRUPTS, Interrupted, routed
 from slack_cli.run_log import RunLog
 
 
@@ -292,6 +294,85 @@ class ServerImportFailures(unittest.TestCase):
 
     def test_keyboard_interrupt_restores_managed_service(self):
         self.run_error(KeyboardInterrupt())
+
+    @contextmanager
+    def isolated_server(self, process):
+        workspace = self.root / "workspace"
+        workspace.mkdir(exist_ok=True)
+        with patch.object(maintenance.subprocess, "Popen", return_value=process) as popen, \
+             patch.object(maintenance, "_wait_ready"), \
+             patch.object(maintenance, "_as_user", return_value=nullcontext()):
+            with maintenance._server(self.root, {"ServiceSettings": {}, "FileSettings": {}},
+                                     workspace, self.account):
+                yield popen
+
+    def test_a_second_interrupt_cannot_skip_the_kill_of_the_isolated_server(self):
+        process = Mock()
+        process.terminate.side_effect = lambda: signal.raise_signal(signal.SIGINT)  # the second Ctrl+C
+        process.wait.side_effect = [subprocess.TimeoutExpired("mattermost", 60), None]
+        with routed():
+            with self.assertRaises(Interrupted):
+                with self.isolated_server(process):
+                    with INTERRUPTS.waiting():
+                        signal.raise_signal(signal.SIGINT)  # the first one stops the import
+        process.kill.assert_called_once_with()
+
+    def test_a_failing_wait_for_the_isolated_server_still_ends_in_a_kill(self):
+        process = Mock()
+        process.wait.side_effect = [OSError("wait failed"), None]
+        with self.isolated_server(process):
+            pass
+        process.kill.assert_called_once_with()
+
+    def test_a_second_interrupt_cannot_abort_the_restore_of_the_service(self):
+        sent = []
+        def command(action, name, **kwargs):
+            if (action, name) == ("start", maintenance.SERVICE) and not sent:
+                sent.append(True)
+                signal.raise_signal(signal.SIGTERM)  # the second interrupt, mid-restore
+            return self.services.command(action, name, **kwargs)
+        with patch.multiple(maintenance, _active=self.services.active, _systemctl=command,
+                            _backup_after=Mock(return_value={})), routed():
+            with self.assertRaises(Interrupted):
+                with maintenance._maintenance(None):
+                    with INTERRUPTS.waiting():
+                        signal.raise_signal(signal.SIGINT)
+        self.assertEqual(sent, [True])
+        self.restored()
+
+    def test_a_failed_start_is_retried_until_chatapp_runs(self):
+        failures = [subprocess.CalledProcessError(1, "systemctl")] * 2
+        def command(action, name, **kwargs):
+            if (action, name) == ("start", maintenance.SERVICE) and failures:
+                raise failures.pop()
+            return self.services.command(action, name, **kwargs)
+        with patch.multiple(maintenance, _active=self.services.active, _systemctl=command,
+                            _backup_after=Mock(return_value={})), patch.object(maintenance.time, "sleep"):
+            with maintenance._maintenance(None):
+                pass
+        self.restored()
+
+    def test_a_service_that_never_starts_is_reported_and_the_timer_is_still_restored(self):
+        def command(action, name, **kwargs):
+            if (action, name) == ("start", maintenance.SERVICE):
+                raise subprocess.CalledProcessError(1, "systemctl")
+            return self.services.command(action, name, **kwargs)
+        with patch.multiple(maintenance, _active=self.services.active, _systemctl=command,
+                            _backup_after=Mock(return_value={})), patch.object(maintenance.time, "sleep"):
+            with self.assertRaisesRegex(maintenance.MigrationError, "chatapp_service_restore_failed"):
+                with maintenance._maintenance(None):
+                    pass
+        self.assertTrue(self.services.running[maintenance.TIMER])
+
+    def test_service_actions_and_the_isolated_server_run_in_sessions_of_their_own(self):
+        with patch.object(maintenance.subprocess, "run",
+                          return_value=SimpleNamespace(returncode=0, stdout="")) as run:
+            maintenance._systemctl("start", maintenance.SERVICE)
+        self.assertTrue(run.call_args.kwargs["start_new_session"])
+        process = Mock()
+        with self.isolated_server(process) as popen:
+            pass
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
 
     def test_open_runlog_descriptor_survives_simulated_identity_drop(self):
         original_mkstemp = tempfile.mkstemp
