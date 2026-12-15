@@ -55,6 +55,7 @@ FRIENDLY = {
     "unbound_destination_channel": "A channel with the expected name exists in Mattermost but was not created by an import. Rename it, then run the preview again.",
     # Mattermost
     "native_import_failed": "The Mattermost import job did not succeed, so nothing is marked complete. Check the job in Mattermost and the report saved with the import receipt, then run the import again; messages already imported are recognised and skipped.",
+    "native_import_pending": "The Mattermost import job is still running on the server and was not cancelled. When it finishes, run the same import again: messages already imported are recognised, and the import is verified and completed.",
     "native_import_cancel_failed": "The import was interrupted and its Mattermost job could not be cancelled. The details name the job; check or cancel it in Mattermost before running the import again.",
     "native_import_incomplete": "After the import some messages are still missing in Mattermost. Run the import again to retry them.",
     "mmctl_command_failed": "Mattermost's native import tool rejected the request. The details name the report folder with its exact message.",

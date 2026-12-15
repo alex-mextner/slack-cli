@@ -17,14 +17,24 @@ class RunLog:
         self.last_progress = 0
         self.exit_code = 0
         self.stream = None
+        self.console = True
 
     def __enter__(self):
         descriptor, self.path = tempfile.mkstemp(prefix="slack-cli-", suffix=".log")
         os.fchmod(descriptor, 0o600)
         self.stream = os.fdopen(descriptor, "w", encoding="utf-8")
         self.event("start", command=self.command)
-        print(f"[slack-cli] {self.command} · log: {self.path}", file=sys.stderr)
+        self.say(f"[slack-cli] {self.command} · log: {self.path}")
         return self
+
+    def say(self, text):
+        """Console output ends quietly when the console is gone, e.g. a dropped SSH session."""
+        if not self.console:
+            return
+        try:
+            print(text, file=sys.stderr)
+        except OSError:
+            self.console = False
 
     def event(self, stage, **values):
         payload = public_value({"at": time.time(), "stage": stage, **values})
@@ -40,7 +50,7 @@ class RunLog:
         if time.monotonic() - self.last_progress >= 1 or event.get("status") == "done":
             label = safe_text(event.get("message") or stage)
             counts = f" {event['completed']}/{event['total']}" if event.get("total") else ""
-            print(f"[slack-cli] {label}{counts}", file=sys.stderr)
+            self.say(f"[slack-cli] {label}{counts}")
             self.last_progress = time.monotonic()
 
     def __exit__(self, kind, exc, _traceback):
@@ -48,6 +58,6 @@ class RunLog:
             self.exit_code = int(exc.code) if isinstance(exc, SystemExit) else 1
         try:
             self.event("finish", exit_code=self.exit_code)
-            print(f"[slack-cli] finished ({self.exit_code}) · log: {self.path}", file=sys.stderr)
+            self.say(f"[slack-cli] finished ({self.exit_code}) · log: {self.path}")
         finally:
             self.stream.close()

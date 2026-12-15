@@ -56,6 +56,24 @@ def _decode_response(method, path, content):
         raise
 
 
+PUBLIC_WAIT = 3600
+MAINTENANCE_WAIT = 24 * 3600
+
+
+def _report(progress, event):
+    """Report progress; a sink that fails (a closed pipe, a full disk) is dropped.
+
+    Losing a progress line must never be able to stop an import that is running well.
+    """
+    if progress is None:
+        return None
+    try:
+        progress(event)
+    except Exception:
+        return None
+    return progress
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise MigrationError("mattermost_redirect_rejected", status=code)
@@ -243,19 +261,20 @@ class Mattermost:
             time.sleep(0.5)
         raise MigrationError("native_import_cancel_pending", job_id=job_id)
 
-    def wait_job(self, job_id, progress=None, timeout=3600):
-        deadline, previous = time.monotonic() + timeout, None
+    def wait_job(self, job_id, progress=None, timeout=None):
+        # The isolated maintenance server is torn down when the wait ends, so it may
+        # wait much longer than a client of the public service that can come back later.
+        timeout = timeout or (MAINTENANCE_WAIT if self.native_socket else PUBLIC_WAIT)
+        deadline, previous, status = time.monotonic() + timeout, None, None
         while time.monotonic() < deadline:
             job = self.request("GET", "/jobs/" + job_id)
             status = job.get("status")
-            if status != previous and progress:
-                progress(
-                    {
-                        "stage": "import",
-                        "message": "Mattermost import: " + str(status),
-                        "status": "running",
-                    }
-                )
+            if status != previous:
+                progress = _report(progress, {
+                    "stage": "import",
+                    "message": "Mattermost import: " + str(status),
+                    "status": "running",
+                })
             if status in ("success", "error", "canceled", "warning"):
                 require(
                     status == "success",
@@ -266,4 +285,4 @@ class Mattermost:
                 return job
             previous = status
             time.sleep(1)
-        raise MigrationError("native_import_pending", job_id=job_id)
+        raise MigrationError("native_import_pending", job_id=job_id, status=status)

@@ -349,7 +349,7 @@ def _native_job(client, native, bundle, run, progress, binding, before_submit):
     checkpoint = run / "job.json"
     prior_job = _checkpoint_job(client, run, bundle)
     if prior_job is not None:
-        return wait_owned_job(client, prior_job["id"], progress)
+        return _wait_with_receipt(client, prior_job["id"], progress, run, bundle)
     native.validate(bundle["path"])
     name = (
         bundle["path"]
@@ -372,7 +372,19 @@ def _native_job(client, native, bundle, run, progress, binding, before_submit):
         before_submit()
         job = _submit_native(client, native, name, run, bundle)
     save_json(checkpoint, {"id": job["id"], "bundle_sha256": bundle["sha256"]})
-    return wait_owned_job(client, job["id"], progress)
+    return _wait_with_receipt(client, job["id"], progress, run, bundle)
+
+
+def _wait_with_receipt(client, job_id, progress, run, bundle):
+    try:
+        return wait_owned_job(client, job_id, progress)
+    except MigrationError as error:
+        if _still_running(error):
+            pending = run / "pending.json"
+            save_json(pending, {"status": "native_import_pending", "job_id": job_id,
+                                "bundle_sha256": bundle["sha256"], "left_running": True})
+            error.details["receipt"] = str(pending)
+        raise
 
 
 def _checkpoint_job(client, run, bundle):
@@ -420,10 +432,17 @@ def _submit_native(client, native, name, run, bundle):
         raise original
 
 
+def _still_running(error):
+    """Only the wait ran out: the job itself is healthy and keeps running on the server."""
+    return isinstance(error, MigrationError) and error.code == "native_import_pending"
+
+
 def wait_owned_job(client, job_id, progress=None):
     try:
         return client.wait_job(job_id, progress)
     except BaseException as original:
+        if _still_running(original):
+            raise
         try:
             client.cancel_job(job_id)
         except BaseException as cancellation:

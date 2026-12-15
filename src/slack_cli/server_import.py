@@ -1,6 +1,7 @@
 """ChatApp operator maintenance: stopped-service backup, private import, restore."""
 
 from __future__ import annotations
+import contextlib
 from contextlib import contextmanager
 import copy
 import json
@@ -137,15 +138,18 @@ def _as_user(account):
 
 @contextmanager
 def _signal_cleanup():
-    signals = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
-    previous = {number: signal.getsignal(number) for number in signals}
+    interrupting = (signal.SIGTERM, signal.SIGINT)
+    previous = {number: signal.getsignal(number) for number in (*interrupting, signal.SIGHUP)}
 
     def interrupted(number, frame):
         raise InterruptedError("server_import_interrupted")
 
     try:
-        for number in signals:
+        for number in interrupting:
             signal.signal(number, interrupted)
+        # A dropped SSH session or a closed terminal says nothing about the import. It
+        # carries on, restores ChatApp and writes its receipt; only TERM and INT stop it.
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
         yield
     finally:
         for number, handler in previous.items():
@@ -400,25 +404,9 @@ def _native_client(workspace, account, version, progress, upstream=None):
         return bundled or ensure_mmctl(version, cache=workspace / "native-client", progress=progress)
 
 
-def _run(
-    source,
-    team,
-    progress,
-    identity_map,
-    upstream,
-    base,
-    account,
-    allow_missing_attachments,
-    access_token=None,
-    target_version=None,
-    plan_digest=None,
-    confirm_identity_matches=False,
-):
-    with _as_user(account):
-        base = private_directory(base)
-        workspace = Path(tempfile.mkdtemp(prefix="run-", dir=base))
-    original = CONFIG.read_bytes()
-    native_client = _native_client(workspace, account, target_version, progress, upstream)
+def _import_in_maintenance(source, team, progress, identity_map, upstream, workspace, account,
+                           native_client, allow_missing_attachments, access_token, plan_digest,
+                           confirm_identity_matches, original):
     with _signal_cleanup(), _maintenance(progress) as backup:
         with _server(upstream, json.loads(original), workspace, account) as local_socket:
             with _as_user(account):
@@ -439,6 +427,46 @@ def _run(
                 )
         require(CONFIG.read_bytes() == original, "declared_config_changed")
         receipt.update(backup=backup, public_config_unchanged=True, local_file_limit=LIMIT)
+    return receipt
+
+
+def _failure_receipt(workspace, account, error):
+    """Say what state a run that did not finish left behind; never mask its own error."""
+    with contextlib.suppress(Exception), _as_user(account):
+        save_json(workspace / "operator-receipt.json", {
+            "status": "failed",
+            "error_code": getattr(error, "code", error.__class__.__name__),
+            "service_restored": _active(SERVICE),
+            "workspace": str(workspace),
+        })
+
+
+def _run(
+    source,
+    team,
+    progress,
+    identity_map,
+    upstream,
+    base,
+    account,
+    allow_missing_attachments,
+    access_token=None,
+    target_version=None,
+    plan_digest=None,
+    confirm_identity_matches=False,
+):
+    with _as_user(account):
+        base = private_directory(base)
+        workspace = Path(tempfile.mkdtemp(prefix="run-", dir=base))
+    original = CONFIG.read_bytes()
+    native_client = _native_client(workspace, account, target_version, progress, upstream)
+    try:
+        receipt = _import_in_maintenance(
+            source, team, progress, identity_map, upstream, workspace, account, native_client,
+            allow_missing_attachments, access_token, plan_digest, confirm_identity_matches, original)
+    except BaseException as error:
+        _failure_receipt(workspace, account, error)
+        raise
     receipt.update(service_restored=_active(SERVICE), workspace=str(workspace))
     with _as_user(account):
         save_json(workspace / "operator-receipt.json", receipt)

@@ -13,7 +13,11 @@ from .wizard_jobs import public_value
 
 
 def output(value):
-    print(json.dumps(public_value(value), ensure_ascii=False, indent=2))
+    try:
+        print(json.dumps(public_value(value), ensure_ascii=False, indent=2))
+    except BrokenPipeError:
+        # The reader went away. The work is done and its receipt is on disk.
+        pass
 
 
 def setup_command(ns, _log):

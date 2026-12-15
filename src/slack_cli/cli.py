@@ -131,6 +131,13 @@ def _utility_parsers(commands):
         p.add_argument("--allow-missing-attachments", action="store_true")
 
 
+def _stderr(text):
+    try:
+        print(text, file=sys.stderr)
+    except OSError:
+        pass
+
+
 def main(argv=None):
     os.umask(0o077)
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -143,7 +150,7 @@ def main(argv=None):
             log.exit_code = result
             return result
         except KeyboardInterrupt:
-            print("slack-cli: stopped; unfinished exports retain their checkpoint.", file=sys.stderr)
+            _stderr("slack-cli: stopped; unfinished exports retain their checkpoint.")
             log.exit_code = 130
             return 130
         except (ValueError, OSError, RuntimeError, KeyError, TypeError, zipfile.BadZipFile) as exc:
@@ -151,8 +158,8 @@ def main(argv=None):
             details = safe_error_details(exc)
             log.event("error", code=getattr(exc, "code", exc.__class__.__name__), details=details)
             if details:
-                print(json.dumps(details, ensure_ascii=False), file=sys.stderr)
-            print("slack-cli: " + safe_text(exc), file=sys.stderr)
+                _stderr(json.dumps(details, ensure_ascii=False))
+            _stderr("slack-cli: " + safe_text(exc))
             return 1
 
 
