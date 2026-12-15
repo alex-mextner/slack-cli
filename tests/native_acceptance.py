@@ -330,7 +330,7 @@ def acceptance_with_client(root, log, client, owner, member):
     assert [row["slack_id"] for row in preview["unconfirmed_identity_matches"]] == ["UMEMBER", "UOWNER"]
     try:
         import_archive(
-            source, ORIGIN, token, team="slack-test", mmctl_binary=binary,
+            source, ORIGIN, token, team="slack-test", mmctl_binary=binary, execute=True,
             expected_plan_digest=preview["plan_digest"], state_dir=root / "state", progress=log.progress,
         )
     except MigrationError as error:
@@ -343,6 +343,7 @@ def acceptance_with_client(root, log, client, owner, member):
         token,
         team="slack-test",
         mmctl_binary=binary,
+        execute=True,
         expected_plan_digest=preview["plan_digest"],
         confirm_identity_matches=True,
         state_dir=root / "state",
@@ -360,16 +361,11 @@ def acceptance_with_client(root, log, client, owner, member):
     assert len(before) == 11 + PAGING_POSTS
     assert sum(key[0] == "CPAGING" for key in before) == PAGING_POSTS
     verify_self_direct(client, member, before, first["bundle"]["path"])
-    again = import_archive(
-        source,
-        ORIGIN,
-        token,
-        team="slack-test",
-        mmctl_binary=binary,
-        confirm_identity_matches=True,
-        state_dir=root / "state",
-        progress=log.progress,
-    )
+    settings = dict(team="slack-test", mmctl_binary=binary, confirm_identity_matches=True,
+                    state_dir=root / "state", progress=log.progress)
+    reviewed = import_archive(source, ORIGIN, token, **settings)
+    again = import_archive(source, ORIGIN, token, execute=True,
+                           expected_plan_digest=reviewed["plan_digest"], **settings)
     assert again["messages_to_import"] == 0
     assert again["membership_changes"] == 0
     boundary = straddling_boundary(client, again)
@@ -381,17 +377,10 @@ def acceptance_with_client(root, log, client, owner, member):
     }
     updated = root / "delta.zip"
     archive(updated, delta=True)
-    third = import_archive(
-        updated,
-        ORIGIN,
-        token,
-        local_socket=os.environ.get("NATIVE_MM_SOCKET"),
-        team="slack-test",
-        mmctl_binary=binary,
-        confirm_identity_matches=True,
-        state_dir=root / "state",
-        progress=log.progress,
-    )
+    settings["local_socket"] = os.environ.get("NATIVE_MM_SOCKET")
+    reviewed = import_archive(updated, ORIGIN, token, **settings)
+    third = import_archive(updated, ORIGIN, token, execute=True,
+                           expected_plan_digest=reviewed["plan_digest"], **settings)
     after = inventory(client)
     assert len(after) == 12 + PAGING_POSTS and third["verified_messages"] == 12 + PAGING_POSTS
     assert all(after[key]["id"] == post["id"] for key, post in before.items())
@@ -451,7 +440,7 @@ def rejected_import(root, log, owner, credential):
     try:
         with preserved_borrowed_session(ORIGIN, owner, credential) as client:
             import_archive(root / "source.zip", client.origin, client.token,
-                           team="slack-test", state_dir=root / "state",
+                           team="slack-test", state_dir=root / "state", execute=True,
                            expected_plan_digest="0" * 64, progress=log.progress)
     except MigrationError as error:
         assert error.code == "import_plan_changed"

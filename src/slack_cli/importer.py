@@ -542,13 +542,15 @@ def import_archive(
     progress=None,
     state_dir=None,
     identity_map=None,
-    execute=True,
+    execute=False,
     local_socket=None,
     mmctl_binary=None,
     allow_missing_attachments=False,
     expected_plan_digest=None,
     confirm_identity_matches=False,
 ):
+    # What changes Mattermost is always a plan a person reviewed, never a default.
+    require(not execute or expected_plan_digest is not None, "import_plan_digest_required")
     client = Mattermost(server_url, access_token, native_socket=local_socket)
     _notify(progress, "preflight", "Checking Mattermost permissions")
     me = client.me()
@@ -572,11 +574,7 @@ def import_archive(
         save_json(run / "plan.json", receipt)
         if not execute:
             return receipt
-        require(
-            expected_plan_digest is None
-            or expected_plan_digest == receipt["plan_digest"],
-            "import_plan_changed",
-        )
+        require(expected_plan_digest == receipt["plan_digest"], "import_plan_changed")
         require(
             not receipt["missing_attachments"] or allow_missing_attachments,
             "attachment_unavailable",

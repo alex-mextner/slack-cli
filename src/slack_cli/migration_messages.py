@@ -37,6 +37,7 @@ FRIENDLY = {
     "identity_username_not_found": "The identity map names a Mattermost username that does not exist. Check its spelling. To create a disabled historical account with that username, add \"new\": true to its row.",
     "identity_match_unconfirmed": "Some authors are matched to existing active accounts only by the email the archive records, and anyone who handled the file could have edited it. Check the matches listed in the preview, then confirm them (--confirm-identity-matches, or the checkbox in the window) or name those accounts in an identity map.",
     "server_import_plan_digest_required": "Run the preview first. After reviewing it, run --execute again with --plan-digest set to the plan_digest the preview printed.",
+    "import_plan_digest_required": "Run the preview first. After reviewing it, run the import again with execute set and the plan_digest the preview printed.",
     "invalid_plan_digest": "The plan digest must be the 64 hexadecimal characters printed as plan_digest by the preview.",
     "invalid_identity_username": "A username in the identity map is not valid for Mattermost: start with a lowercase letter and use 3 to 64 lowercase letters, digits, dots, dashes or underscores.",
     "noninjective_identity_map": "Two Slack users were mapped to the same Mattermost account. Each Slack ID needs its own username in the identity map.",

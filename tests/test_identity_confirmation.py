@@ -119,6 +119,21 @@ class PlanAndGate(Fixture):
             with self.assertRaises(Passed):
                 self.run_import(True, expected_plan_digest=digest, identity_map=mapping)
 
+    def test_the_default_call_is_a_read_only_preview(self):
+        with patch.object(importer, "Mattermost", return_value=self.client):
+            plan = importer.import_archive(self.fixture.source, self.client.origin, self.client.token,
+                                           state_dir=self.fixture.root / "state")
+        self.assertFalse(plan["execute"])
+        self.assertTrue(all(method == "GET" for method, _ in self.client.calls))
+
+    def test_execution_needs_the_digest_of_a_reviewed_plan_before_any_request(self):
+        with patch.object(importer, "Mattermost") as factory:
+            with self.assertRaisesRegex(MigrationError, "import_plan_digest_required"):
+                importer.import_archive(self.fixture.source, self.client.origin, self.client.token,
+                                        execute=True, confirm_identity_matches=True,
+                                        state_dir=self.fixture.root / "state")
+        factory.assert_not_called()
+
     def test_a_different_plan_is_refused_before_the_confirmation_is_considered(self):
         with self.assertRaisesRegex(MigrationError, "import_plan_changed"):
             self.run_import(True, expected_plan_digest="0" * 64, confirm_identity_matches=True)
