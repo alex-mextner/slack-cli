@@ -12,6 +12,7 @@ from pathlib import Path
 import tempfile
 import time
 import urllib.request
+from urllib.parse import urlencode
 import zipfile
 from PIL import Image
 from slack_cli.archive_input import Archive
@@ -28,6 +29,10 @@ ORIGIN = os.environ.get("NATIVE_MM_ORIGIN", "http://127.0.0.1:8065")
 DECLARED_ORIGIN = os.environ.get("NATIVE_MM_DECLARED_ORIGIN", "https://migration.invalid")
 WORKSPACE = "TNATIVE01"
 PAGING_POSTS = 401
+# Posts FIRST..LAST share one millisecond but keep distinct Slack timestamps. The first page
+# of 200 posts ends inside this run however many newer system posts a channel holds (up to
+# 29), so the importer has to carry the group across the page boundary.
+EQUAL_MS_FIRST, EQUAL_MS_LAST = 190, 230
 BODY = b"original attachment bytes\x00\xff\n"
 
 
@@ -115,8 +120,8 @@ def paging_messages():
     rows = []
     for index in range(PAGING_POSTS):
         micros = index * 1000
-        if index in (200, 201):
-            micros = 200000 + (index - 199) * 100
+        if EQUAL_MS_FIRST <= index <= EQUAL_MS_LAST:
+            micros = 200000 + index - EQUAL_MS_FIRST
         rows.append({"channel_id": "CPAGING", "ts": "1700001000." + str(micros).zfill(6),
                      "user_id": "UMEMBER", "text": "Native page boundary " + str(index),
                      "files": [], "reactions": []})
@@ -280,6 +285,30 @@ def verify_self_direct(client, member, posts, bundle):
     assert any(row.get("direct_channel", {}).get("members") == ["member", "member"] for row in rows)
 
 
+def page_boundary(client, channel_id):
+    """What the destination holds at the end of its first page of 200 posts."""
+    pages = []
+    for page in (0, 1):
+        query = urlencode({"page": page, "per_page": 200, "skipFetchThreads": "true",
+                           "collapsedThreads": "false"})
+        data = client.request("GET", "/channels/" + channel_id + "/posts?" + query)
+        pages.append([data["posts"][post_id]["create_at"] for post_id in data["order"]])
+    first, following = pages
+    assert len(first) == 200, len(first)
+    edge = first[-1]
+    return {"create_at": edge, "posts_on_first_page": first.count(edge),
+            "posts_on_next_page": following.count(edge)}
+
+
+def straddling_boundary(client, plan):
+    """Measured on the destination, not assumed: posts sharing a millisecond sit on both
+    sides of the end of the first page, and every one of them was still imported."""
+    paging = next(row for row in plan["channel_plan"] if row["source_id"] == "CPAGING")
+    boundary = page_boundary(client, paging["target_id"])
+    assert boundary["posts_on_first_page"] >= 1 and boundary["posts_on_next_page"] >= 1, boundary
+    return boundary
+
+
 def acceptance_with_client(root, log, client, owner, member):
     token = client.token
     account_ids = {owner["id"], member["id"]}
@@ -343,6 +372,7 @@ def acceptance_with_client(root, log, client, owner, member):
     )
     assert again["messages_to_import"] == 0
     assert again["membership_changes"] == 0
+    boundary = straddling_boundary(client, again)
     assert set(notice_inventory(client, "slack-test")) == set(notices)
     assert membership_inventory(client, "slack-test") == memberships
     assert account_profiles(client, account_ids) == profiles
@@ -405,6 +435,7 @@ def acceptance_with_client(root, log, client, owner, member):
         "self_direct_messages": 2,
         "pagination_posts": PAGING_POSTS,
         "email_only_matches_refused_until_confirmed": True,
+        "equal_millisecond_page_boundary": boundary,
         "equal_millisecond_page_boundary_preserved": True,
         "passwords_and_file_ids_preserved": True,
         "native_membership_notices": len(notices),
