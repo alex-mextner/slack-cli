@@ -3,7 +3,7 @@
 from __future__ import annotations
 import hashlib
 from urllib.parse import quote
-from .migration_common import require, MigrationError
+from .migration_common import require, timestamp, MigrationError
 from .import_bundle import source_key
 from .slack_identity import is_bot_id, user_kind
 
@@ -175,6 +175,28 @@ def _scan_progress(progress, completed, total, posts):
                   "total": total, "posts_checked": posts, "status": "running"})
 
 
+def imported_key(post, workspace):
+    """The (Slack channel, ts) a destination post was imported under, or None.
+
+    A post's props are chosen by whoever posts it, so any member can put an import marker
+    on an ordinary post. An importer writes the Slack time as the post time, and Mattermost
+    lets only system administrators choose a post time, so a marker whose time disagrees
+    with its own timestamp is not an import and must not reconcile, re-attribute or prove.
+    """
+    props = post.get("props")
+    marker = props.get("chatapp_slack_import") if isinstance(props, dict) else None
+    if not isinstance(marker, dict) or marker.get("workspace_id") != workspace:
+        return None
+    channel, ts = marker.get("channel_id"), marker.get("ts") or marker.get("source_ts")
+    if not isinstance(channel, str) or not isinstance(ts, str):
+        return None
+    try:
+        created = timestamp(ts)[1]
+    except MigrationError:
+        return None
+    return (channel, ts) if post.get("create_at") == created else None
+
+
 def scan_posts(client, workspace, plans, progress=None):
     result = {}
     targets = {p["target_id"] for p in plans.values() if p.get("target_id")}
@@ -183,14 +205,10 @@ def scan_posts(client, workspace, plans, progress=None):
         for count, post in enumerate(client.posts(cid), 1):
             if count % 1000 == 0:
                 _scan_progress(progress, index, len(targets), count)
-            source = post.get("props", {}).get("chatapp_slack_import", {})
-            if source.get("workspace_id") != workspace:
+            imported = imported_key(post, workspace)
+            if imported is None:
                 continue
-            key = (
-                workspace,
-                source.get("channel_id"),
-                source.get("ts") or source.get("source_ts"),
-            )
+            key = (workspace, *imported)
             require(
                 key not in result,
                 "duplicate_destination_source_key",

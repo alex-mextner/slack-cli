@@ -17,7 +17,7 @@ USERS = {"UOWNER01": {"id": OWNER, "username": "owner"},
 
 
 def post(workspace=WORKSPACE, *, channel=SOURCE, target=TARGET["id"]):
-    return {"id": "p"*26, "channel_id": target,
+    return {"id": "p"*26, "channel_id": target, "create_at": 1700000000000,
             "props": {"chatapp_slack_import": {
                 "workspace_id": workspace, "channel_id": channel,
                 "ts": "1700000000.000001"}}}
