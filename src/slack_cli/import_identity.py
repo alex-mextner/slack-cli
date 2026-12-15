@@ -17,6 +17,8 @@ def _identity_row(row):
     require(isinstance(row, dict), "invalid_identity_map")
     for key in ("username", "target_existing_user_id"):
         require(row.get(key) is None or isinstance(row[key], str), "invalid_identity_map")
+    for key in ("new", "disable_new_account"):
+        require(type(row.get(key, False)) is bool, "invalid_identity_map")
     return row
 
 
@@ -111,6 +113,14 @@ def _historical_candidate(source, targets, workspace):
     return candidates
 
 
+def _may_create(explicit):
+    """A mapped username that does not exist yet is created only when the row says so.
+
+    The earlier reconciled plan expresses the same permission as disable_new_account.
+    """
+    return explicit.get("new") is True or explicit.get("disable_new_account") is True
+
+
 def _match(source, targets, explicit, workspace):
     username = explicit.get("username")
     source_email = source.get("email") or source.get("profile", {}).get("email")
@@ -122,6 +132,15 @@ def _match(source, targets, explicit, workspace):
     if existing_id:
         require(
             candidates and candidates[0]["id"] == existing_id, "identity_target_changed"
+        )
+    if username and not candidates:
+        # A misspelt username must not quietly become a new account that then
+        # receives the person's whole history.
+        require(
+            _may_create(explicit),
+            "identity_username_not_found",
+            slack_id=source["id"],
+            username=username,
         )
     return candidates[0] if candidates else None
 

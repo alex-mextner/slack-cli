@@ -32,6 +32,7 @@ FRIENDLY = {
     "ambiguous_identity": "More than one Mattermost account matches this Slack user. Add the Slack ID to the identity map with the exact username to use.",
     "identity_username_collision": "A new historical account would take a username that already exists. Map the Slack ID to the existing account in the identity map, or choose another username.",
     "identity_email_collision": "A new account would use an email address that already belongs to another account. Map the Slack ID to that account in the identity map.",
+    "identity_username_not_found": "The identity map names a Mattermost username that does not exist. Check its spelling. To create a disabled historical account with that username, add \"new\": true to its row.",
     "invalid_identity_username": "A username in the identity map is not valid for Mattermost: start with a lowercase letter and use 3 to 64 lowercase letters, digits, dots, dashes or underscores.",
     "noninjective_identity_map": "Two Slack users were mapped to the same Mattermost account. Each Slack ID needs its own username in the identity map.",
     "source_identity_requires_mapping": "A message imported earlier is attributed to a different Mattermost account than the archive now implies. Add the Slack ID to the identity map to say which account is right.",

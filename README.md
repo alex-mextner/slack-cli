@@ -93,7 +93,7 @@ A reviewed mapping can be passed with `--identities /private/path/identities.jso
 }
 ```
 
-The earlier reconciled list-form identity map is also supported. Explicit target user IDs are checked against the current destination.
+The earlier reconciled list-form identity map is also supported: `users` (or the whole file) may be a list of objects with `slack_id` and `username`, or `slack_user_id` and `target_username`. Explicit target user IDs are checked against the current destination. A username that does not exist is an error, so a misspelling cannot create a new account that receives someone's history; to have a disabled historical account created with that username, add `"new": true` to its row.
 
 An offline existing-user DM bundle can be prepared without contacting Mattermost:
 

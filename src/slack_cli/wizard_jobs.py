@@ -66,7 +66,7 @@ SAFE_DETAILS = (
     "channel_ids", "destination_name", "file_id", "ts", "thread_ts", "source_channel", "source_ts",
     "timestamp", "reason", "name", "member", "members", "command", "report", "path", "target_user_id",
     "user_id", "fields", "missing_count", "extra_count", "upload_id", "limit", "bytes", "version",
-    "platform", "exit_code", "error", "errors",
+    "platform", "exit_code", "error", "errors", "username",
 )
 MAX_DETAIL_ITEMS = 20
 
