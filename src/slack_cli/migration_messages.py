@@ -23,6 +23,8 @@ FRIENDLY = {
     "operator_remote_timeout": "The SSH command reached its wait limit. The server may still be restoring ChatApp; inspect its receipt before retrying.",
     "operator_ssh_required": "Install the platform's OpenSSH client to use this optional operator route.",
     "mmctl_version_not_pinned": "Update slack-cli for this Mattermost server version; an unverified native client will not be downloaded.",
+    "native_client_unavailable": "The Mattermost import client (mmctl) for this server could not be prepared, for example because the pinned release could not be downloaded. Nothing was changed: ChatApp was not stopped. Check the server's network access and run the command again.",
+    "native_client_unverified": "The Mattermost import client available for this server is not a build this tool can verify (the import accepts only the pinned release for the server's exact version). Nothing was changed: ChatApp was not stopped. Update slack-cli for this server version, then run the command again.",
     # Reviewing a plan
     "import_plan_changed": "The archive or the destination changed after the preview you approved. Run the preview again, review it, and import that new plan.",
     "attachment_unavailable": "Some attachment files are not in the archive because Slack no longer provided them. Review the missing files in the preview; to import the history without them, allow the gap explicitly (--allow-missing-attachments).",

@@ -24,7 +24,7 @@ def _check(condition, reason):
     require(condition, "validation_failed", reason=reason)
 
 
-def _binary_identity(binary, server_version):
+def binary_identity(binary, server_version):
     from .mmctl import BUILDS
     _check(server_version == "12.1.1", "compatibility_version_not_supported")
     actual = digest_file(binary)
@@ -155,7 +155,7 @@ def _prove_references(rows, errors, identities, definitions, client):
 
 def verify_existing_references(summary, archive, client, users, *, server_version, binary):
     """Return evidence without rewriting the native errors or the submitted ZIP."""
-    fingerprint = _binary_identity(binary, server_version)
+    fingerprint = binary_identity(binary, server_version)
     archive = Path(archive)
     errors = _errors(summary, archive)
     identities = {user["username"]: user for user in users.values()}

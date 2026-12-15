@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import pwd
-import re
 import shutil
 import signal
 import stat
@@ -17,7 +16,8 @@ import tempfile
 import threading
 import time
 from .importer import import_archive, require_confirmed_identities
-from .migration_common import require, private_directory, reviewed_plan_digest, save_json
+from .migration_common import require, private_directory, reviewed_plan_digest, save_json, MigrationError
+from .mmctl_compat import binary_identity
 from .mm_api import Mattermost
 from .mmctl import ensure_mmctl
 from .operator_auth import declared_owner, declared_origin, owner_session, borrowed_session
@@ -376,11 +376,12 @@ def _root_owned_read_only(status):
 
 
 def _bundled_mmctl(upstream, version):
-    """The mmctl the managed runtime ships, when nobody else can replace it and it matches.
+    """The mmctl the managed runtime ships, when it is exactly the pinned official build.
 
-    The runtime's own build differs from the official release, so its hash cannot be
-    pinned; it is trusted for being root-owned and read-only inside the runtime package
-    and for reporting the server's version.
+    The compatibility proof that runs inside the maintenance window accepts only the
+    pinned builds, so the runtime's own client is worth using (no download) only if it is
+    that build. Root ownership and a read-only location keep it from being swapped
+    between this check and its use.
     """
     try:
         binary = (upstream / "bin/mmctl").resolve(strict=True)
@@ -388,20 +389,41 @@ def _bundled_mmctl(upstream, version):
         if not (stat.S_ISREG(status.st_mode) and _root_owned_read_only(status)
                 and _root_owned_read_only(binary.parent.stat())):
             return None
-        reported = subprocess.run([str(binary), "version"], stdin=subprocess.DEVNULL,
-                                  capture_output=True, text=True, timeout=20, check=False).stdout
-    except (OSError, subprocess.SubprocessError):
+        binary_identity(binary, version)
+    except (OSError, MigrationError):
         return None
-    wanted = str(version).lstrip("v").split("-")[0]
-    return binary if re.search(r"Version:\s*" + re.escape(wanted) + r"\b", reported) else None
+    return binary
+
+
+def _installed_client(version, cache, progress):
+    try:
+        return ensure_mmctl(version, cache=cache, progress=progress)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise MigrationError("native_client_unavailable", error=type(error).__name__) from error
+
+
+def _require_verifiable(client, version):
+    try:
+        binary_identity(client, version)
+    except MigrationError as error:
+        raise MigrationError("native_client_unverified", version=version,
+                             reason=error.details.get("reason")) from error
 
 
 def _native_client(workspace, account, version, progress, upstream=None):
-    # Settle the client before public-service downtime: the runtime's own matching mmctl,
-    # which needs no network, or else the pinned official static client.
+    """Settle the one mmctl the whole import uses, before any downtime.
+
+    The runtime's own client is taken only when it is the pinned official build, otherwise
+    the pinned client is installed. The compatibility proof inside the maintenance window
+    accepts exactly those builds, so a client it would refuse is refused here, with an error
+    that says so, while ChatApp is still running.
+    """
     with _as_user(account):
-        bundled = None if upstream is None else _bundled_mmctl(upstream, version)
-        return bundled or ensure_mmctl(version, cache=workspace / "native-client", progress=progress)
+        client = None if upstream is None else _bundled_mmctl(upstream, version)
+        if client is None:
+            client = _installed_client(version, workspace / "native-client", progress)
+        _require_verifiable(client, version)
+    return client
 
 
 def _import_in_maintenance(source, team, progress, identity_map, upstream, workspace, account,

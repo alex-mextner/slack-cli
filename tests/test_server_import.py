@@ -16,6 +16,8 @@ from unittest.mock import Mock, patch
 from identity_drop import IdentityDrop
 from slack_cli import server_import as maintenance
 DIGEST = "d" * 64
+from slack_cli import mmctl
+from slack_cli.mmctl_compat import binary_identity
 from slack_cli.run_log import RunLog
 
 
@@ -225,14 +227,57 @@ class ServerImportFailures(unittest.TestCase):
         if child_start:
             self.assertFalse(any(self.base.glob("run-*/config.json")))
 
-    def test_native_client_install_failure_precedes_all_service_actions(self):
+    def runtime_with_unpinnable_client(self):
+        upstream = self.root / "upstream"
+        (upstream / "bin").mkdir(parents=True)
+        (upstream / "bin/mmctl").write_text("#!/bin/sh\necho 'Version: 12.1.1'\n")
+        (upstream / "bin/mmctl").chmod(0o755)
+        return upstream
+
+    def pin(self, *binaries):
+        digests = sorted({hashlib.sha256(Path(binary).read_bytes()).hexdigest() for binary in binaries})
+        return patch.object(mmctl, "BUILDS", {"12.1.1": {
+            "platform_" + str(number): ("tar", "a" * 64, digest) for number, digest in enumerate(digests)}})
+
+    def run_with_client_choice(self, upstream, installer, import_archive, pinned):
         with self.patch_services(), patch.object(maintenance, "CONFIG", self.config), \
-             patch.object(maintenance.os, "chown"), \
              patch.object(maintenance, "_as_user", return_value=nullcontext()), \
-             patch.object(maintenance, "_native_client", side_effect=OSError("client unavailable")):
-            with self.assertRaisesRegex(OSError, "client unavailable"):
-                maintenance._run(self.archive, "glide-vc", None, None, self.root,
-                                 self.base, self.account, False, target_version="12.1.1")
+             patch.object(maintenance, "_root_owned_read_only", return_value=True), \
+             patch.object(maintenance, "ensure_mmctl", installer), self.pin(*pinned), \
+             patch.object(maintenance, "_server", return_value=nullcontext(self.root / "local.socket")), \
+             patch.object(maintenance, "import_archive", import_archive):
+            return maintenance._run(self.archive, "glide-vc", None, None, upstream, self.base,
+                                    self.account, False, target_version="12.1.1", plan_digest=DIGEST)
+
+    def test_an_unpinnable_runtime_client_is_not_chosen_and_the_window_accepts_the_one_that_is(self):
+        # The runtime's own client used to be chosen, and the compatibility proof refused
+        # it only inside the window, after ChatApp had been stopped and backed up.
+        upstream, installed = self.runtime_with_unpinnable_client(), self.root / "pinned-mmctl"
+        installed.write_text("the pinned official release")
+        used = []
+        def import_archive(*arguments, mmctl_binary, **options):
+            used.append(mmctl_binary)
+            binary_identity(mmctl_binary, "12.1.1")  # what Mmctl.validate asks inside the window
+            return {"status": "complete"}
+        receipt = self.run_with_client_choice(upstream, Mock(return_value=installed), import_archive, (installed,))
+        self.assertEqual((used, receipt["status"]), ([installed], "complete"))
+        self.assertIn(("stop", maintenance.SERVICE), self.services.calls)
+        self.restored()
+
+    def test_a_client_the_proof_would_refuse_never_reaches_the_stop_path(self):
+        upstream, installed = self.runtime_with_unpinnable_client(), self.root / "pinned-mmctl"
+        installed.write_text("not the pinned release")
+        window = Mock(side_effect=AssertionError("the window was reached"))
+        with self.assertRaisesRegex(maintenance.MigrationError, "native_client_unverified"):
+            self.run_with_client_choice(upstream, Mock(return_value=installed), window, ())
+        self.assertEqual(self.services.calls, [])
+        window.assert_not_called()
+
+    def test_an_unavailable_client_precedes_all_service_actions(self):
+        upstream = self.root / "no-runtime"
+        window = Mock(side_effect=AssertionError("the window was reached"))
+        with self.assertRaisesRegex(maintenance.MigrationError, "native_client_unavailable"):
+            self.run_with_client_choice(upstream, Mock(side_effect=OSError("client unavailable")), window, ())
         self.assertEqual(self.services.calls, [])
         self.assertFalse(any(self.base.glob("run-*/source.zip")))
 
@@ -268,53 +313,70 @@ class ServerImportFailures(unittest.TestCase):
         self.assertEqual([row["stage"] for row in events], ["start", "import", "finish"])
 
 
-class BundledMmctl(unittest.TestCase):
-    """The managed runtime's own mmctl is used when it is trusted and matches the server."""
+class NativeClientDecision(unittest.TestCase):
+    """The one mmctl is settled, and proven acceptable, before ChatApp is stopped."""
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.upstream = Path(self.temporary.name) / "upstream"
+        root = Path(self.temporary.name)
+        self.upstream = root / "upstream"
         (self.upstream / "bin").mkdir(parents=True)
-        self.binary = self.upstream / "bin/mmctl"
-        self.binary.write_text("#!/bin/sh\necho 'Version: 12.1.1'\n")
-        self.binary.chmod(0o755)
+        # The runtime builds its own mmctl, so its hash is not one of the pinned releases.
+        self.runtime = self.upstream / "bin/mmctl"
+        self.runtime.write_text("#!/bin/sh\necho 'Version: 12.1.1'\n")
+        self.runtime.chmod(0o755)
+        self.installed = root / "pinned-mmctl"
+        self.installed.write_text("the pinned official release")
         self.account = SimpleNamespace(pw_uid=1001, pw_gid=1001)
-        self.workspace = Path(self.temporary.name) / "run"
+        self.workspace = root / "run"
 
-    def client(self, version="12.1.1", *, trusted=True):
-        download = Mock(return_value=self.workspace / "downloaded-mmctl")
+    def pinned(self, *binaries):
+        digests = sorted({hashlib.sha256(Path(binary).read_bytes()).hexdigest() for binary in binaries})
+        return patch.object(mmctl, "BUILDS", {"12.1.1": {
+            "platform_" + str(number): ("tar", "a" * 64, digest) for number, digest in enumerate(digests)}})
+
+    def choose(self, version="12.1.1", *, trusted=True, pinned=("installed",), download=None):
+        files = {"runtime": self.runtime, "installed": self.installed}
+        download = download or Mock(return_value=self.installed)
         with patch.object(maintenance, "_as_user", return_value=nullcontext()), \
              patch.object(maintenance, "_root_owned_read_only", return_value=trusted), \
-             patch.object(maintenance, "ensure_mmctl", download):
+             patch.object(maintenance, "ensure_mmctl", download), \
+             self.pinned(*(files[name] for name in pinned)):
             chosen = maintenance._native_client(self.workspace, self.account, version, None, self.upstream)
         return chosen, download
 
-    def test_a_trusted_matching_runtime_client_is_used_without_any_download(self):
-        chosen, download = self.client()
-        self.assertEqual(chosen, self.binary.resolve())
+    def test_a_runtime_client_that_is_the_pinned_build_is_used_without_any_download(self):
+        chosen, download = self.choose(pinned=("runtime", "installed"))
+        self.assertEqual(chosen, self.runtime.resolve())
         download.assert_not_called()
 
-    def test_a_version_the_server_does_not_run_falls_back_to_the_pinned_client(self):
-        chosen, download = self.client("12.2.0")
-        self.assertEqual(chosen, self.workspace / "downloaded-mmctl")
-        download.assert_called_once_with("12.2.0", cache=self.workspace / "native-client", progress=None)
+    def test_a_runtime_client_whose_hash_cannot_be_pinned_falls_back_to_the_pinned_download(self):
+        chosen, download = self.choose()
+        self.assertEqual(chosen, self.installed)
+        download.assert_called_once_with("12.1.1", cache=self.workspace / "native-client", progress=None)
 
-    def test_a_server_version_with_a_build_suffix_still_matches(self):
-        self.assertEqual(self.client("v12.1.1-rc1")[0], self.binary.resolve())
+    def test_a_client_someone_else_could_replace_is_never_chosen(self):
+        chosen, _ = self.choose(trusted=False, pinned=("runtime", "installed"))
+        self.assertEqual(chosen, self.installed)
 
-    def test_a_client_someone_else_could_replace_is_never_executed(self):
-        self.binary.write_text("#!/bin/sh\ntouch " + str(self.workspace.parent / "executed") + "\n")
-        chosen, download = self.client(trusted=False)
-        self.assertEqual(chosen, self.workspace / "downloaded-mmctl")
-        self.assertFalse((self.workspace.parent / "executed").exists())
+    def test_a_missing_runtime_client_falls_back(self):
+        self.runtime.unlink()
+        self.assertEqual(self.choose()[0], self.installed)
 
-    def test_a_missing_or_broken_runtime_client_falls_back(self):
-        self.binary.unlink()
-        self.assertEqual(self.client()[0], self.workspace / "downloaded-mmctl")
-        self.binary.write_text("not an executable")
-        self.binary.chmod(0o755)
-        self.assertEqual(self.client()[0], self.workspace / "downloaded-mmctl")
+    def test_a_server_version_the_pins_do_not_cover_is_refused_before_downtime(self):
+        for version in ("12.2.0", "v12.1.1-rc1", None):
+            with self.subTest(version=version):
+                with self.assertRaisesRegex(maintenance.MigrationError, "native_client_unverified"):
+                    self.choose(version, pinned=("runtime", "installed"))
+
+    def test_a_client_that_is_not_the_pinned_build_is_refused_before_downtime(self):
+        with self.assertRaisesRegex(maintenance.MigrationError, "native_client_unverified"):
+            self.choose(pinned=())
+
+    def test_a_download_that_fails_is_reported_before_downtime(self):
+        with self.assertRaisesRegex(maintenance.MigrationError, "native_client_unavailable"):
+            self.choose(download=Mock(side_effect=OSError("offline")))
 
     def test_trust_means_owned_by_root_and_writable_by_nobody_else(self):
         trust = maintenance._root_owned_read_only
