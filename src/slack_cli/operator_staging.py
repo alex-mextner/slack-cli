@@ -15,6 +15,7 @@ from .migration_common import MigrationError, require
 
 RUNTIME = Path("/run/glide-slack-cli")
 HEADROOM = 64 * 1024 * 1024
+PREVIEW = "preview"
 
 
 def _owned_directory(descriptor):
@@ -110,6 +111,11 @@ def staged_archive(source, account, runtime):
         digest = _copy_archive(source, target, account)
         os.chown(directory, -1, account.pw_gid)
         os.chmod(directory, 0o710)
+        # The service account parses the untrusted archive during preview; it may write
+        # only this scratch directory, never the staged bytes or their directory.
+        preview = directory / PREVIEW
+        preview.mkdir(mode=0o700)
+        os.chown(preview, account.pw_uid, account.pw_gid)
         yield StagedArchive(target, directory, digest)
     finally:
         shutil.rmtree(directory)

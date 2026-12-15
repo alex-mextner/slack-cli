@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_importer
+from identity_drop import IdentityDrop
 from slack_cli import importer, server_import
 from slack_cli.migration_common import MigrationError
 
@@ -48,6 +49,7 @@ class NativePreflightTests(unittest.TestCase):
         self.config.write_text("{}")
         self.client = EmptyDestination(self.fixture.targets())
         self.actions = Mock(side_effect=AssertionError("Service action during preflight"))
+        self.drop = IdentityDrop()
 
     def preview(self, execute=False):
         socket = SimpleNamespace(is_socket=lambda: True)
@@ -55,6 +57,7 @@ class NativePreflightTests(unittest.TestCase):
              patch.object(server_import, "SOCKET", socket), \
              patch.object(server_import, "CONFIG", self.config), \
              patch.object(server_import, "_runtime", return_value=self.fixture.root), \
+             patch.object(server_import, "_as_user", self.drop), \
              patch.object(server_import.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1001, pw_gid=1001)), \
              patch.object(server_import, "service_lock", return_value=nullcontext(self.fixture.root)), \
              patch.object(server_import, "staged_archive", return_value=nullcontext(SimpleNamespace(
@@ -96,6 +99,23 @@ class NativePreflightTests(unittest.TestCase):
         self.assertEqual(plan["existing_messages"], 0)
         self.assertFalse(plan["execute"])
         self.assert_read_only()
+
+    def test_untrusted_archive_is_parsed_and_decoded_only_after_the_identity_drop(self):
+        seen = []
+        parse, decode = importer.Archive.__init__, importer.Archive.verify_assets
+
+        def recording(label, original):
+            def call(archive, *args, **kwargs):
+                seen.append((label, self.drop.dropped))
+                return original(archive, *args, **kwargs)
+            return call
+
+        with patch.object(importer.Archive, "__init__", recording("parse", parse)), \
+             patch.object(importer.Archive, "verify_assets", recording("decode", decode)):
+            self.preview()
+        self.assertEqual(seen, [("parse", True), ("decode", True)])
+        self.assertEqual(self.drop.accounts, [SimpleNamespace(pw_uid=1001, pw_gid=1001)])
+        self.assertFalse(self.drop.dropped)
 
 
 if __name__ == "__main__":

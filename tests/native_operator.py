@@ -32,6 +32,9 @@ def _service_permissions(account, staged, source, runtime):
         _denied(staged.path.unlink, "the staged archive directory entry")
         _denied(lambda: (staged.directory / "service-created").write_bytes(b"changed"),
                 "the staging directory")
+        scratch = staged.directory / operator_staging.PREVIEW
+        (scratch / "service-created").write_bytes(b"preview working file")
+        assert (scratch / "service-created").read_bytes() == b"preview working file"
         _denied(lambda: staged.directory.rename(runtime / "service-renamed"),
                 "the runtime directory")
         lock = runtime / "chatapp-import.lock"
@@ -92,6 +95,7 @@ def verify_operator_staging(service_uid):
         "service_uid": service_uid, "archive_owner_uid": 0, "archive_mode": "0440",
         "staged_archive_readable": True, "private_source_unreadable": True,
         "archive_and_parent_writes_denied": True, "lock_write_and_unlink_denied": True,
+        "preview_scratch_writable_by_service": True,
         "source_path_replacement_preserved_snapshot": True,
         "duplicate_service_lock_denied": True, "stable_lock_reacquired": True,
         "temporary_staging_cleaned": True,

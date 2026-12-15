@@ -18,7 +18,7 @@ from .migration_common import require, private_directory, save_json
 from .mm_api import Mattermost
 from .mmctl import ensure_mmctl
 from .operator_auth import declared_owner, declared_origin, owner_session, borrowed_session
-from .operator_staging import service_lock, staged_archive
+from .operator_staging import PREVIEW, service_lock, staged_archive
 
 SERVICE = "chatapp.service"
 TIMER = "chatapp-backup.timer"
@@ -309,12 +309,16 @@ def _identity_mapping(value):
 
 
 def _staged_import(staged, team, execute, progress, identity_map, state_dir,
-                   allow_missing, operator_credential):
+                   allow_missing, operator_credential, account):
     upstream = _runtime()
     session = _operator_session(operator_credential) if operator_credential is not None else _operator_session()
     with session as client:
-        preview = _preflight(staged.path, team, upstream, client, progress, identity_map,
-                             staged.directory / "preview", execute, allow_missing)
+        # The staged archive is untrusted. Parsing it (ZIP, JSON, image decoders) is the
+        # exposed surface, so the preview drops to the service account exactly as the
+        # real import does; root keeps only staging, the lock and the service actions.
+        with _as_user(account):
+            preview = _preflight(staged.path, team, upstream, client, progress, identity_map,
+                                 staged.directory / PREVIEW, execute, allow_missing)
         require(preview["archive_sha256"] == staged.sha256, "operator_archive_changed")
         if not execute:
             return preview
@@ -342,7 +346,7 @@ def server_import(
         mapping = _identity_mapping(identity_map)
         with staged_archive(archive, account, runtime) as staged:
             return _staged_import(staged, team, execute, progress, mapping, state_dir,
-                                  allow_missing_attachments, operator_credential)
+                                  allow_missing_attachments, operator_credential, account)
 
 
 def _native_client(workspace, account, version, progress):

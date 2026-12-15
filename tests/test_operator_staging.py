@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from identity_drop import IdentityDrop
 from slack_cli import server_import
 from slack_cli.migration_common import MigrationError
 
@@ -36,6 +37,18 @@ class OperatorStagingTests(unittest.TestCase):
                     self.assertEqual(staged.path.parent.stat().st_mode & 0o777, 0o710)
                     directory = staged.directory
                 self.assertFalse(directory.exists())
+
+    def test_preview_scratch_belongs_to_the_service_account_inside_the_read_only_stage(self):
+        from slack_cli import operator_staging
+        with patch.object(operator_staging, "RUNTIME", self.root / "runtime"):
+            with operator_staging.service_lock() as runtime:
+                with operator_staging.staged_archive(self.source, self.account, runtime) as staged:
+                    scratch = staged.directory / operator_staging.PREVIEW
+                    status = scratch.stat()
+                    self.assertTrue(scratch.is_dir() and not scratch.is_symlink())
+                    self.assertEqual((status.st_uid, status.st_gid), (self.account.pw_uid, self.account.pw_gid))
+                    self.assertEqual(status.st_mode & 0o777, 0o700)
+                    self.assertEqual(staged.directory.stat().st_mode & 0o777, 0o710)
 
     def test_global_lock_contends_independently_of_destination_state_directories(self):
         from slack_cli import operator_staging
@@ -96,13 +109,16 @@ class OperatorStagingTests(unittest.TestCase):
         config = self.root / "config.json"
         config.write_text("{}")
         client = SimpleNamespace(origin="https://synthetic.invalid", token="synthetic-token")
+        drop = IdentityDrop()
         def preview(archive, team, upstream, api, progress, mapping, state, execute, missing):
+            self.assertTrue(drop.dropped)
             self.assertEqual(Path(archive).read_bytes(), original)
             self.source.unlink()
             self.source.write_bytes(b"replacement after preview")
             identities.write_text('{"UONE":"changed-user"}')
             return {"archive_sha256": hashlib.sha256(original).hexdigest(), "target_version":"12.1.1"}
         def execute(archive, team, upstream, api, progress, mapping, state, missing, version):
+            self.assertFalse(drop.dropped)
             self.assertEqual(Path(archive).read_bytes(), original)
             self.assertEqual(mapping, {"UONE":"original-user"})
             self.assertNotEqual(Path(archive), self.source)
@@ -114,6 +130,7 @@ class OperatorStagingTests(unittest.TestCase):
              patch.object(server_import, "CONFIG", config), \
              patch.object(server_import.pwd, "getpwnam", return_value=self.account), \
              patch.object(server_import, "_runtime", return_value=self.root), \
+             patch.object(server_import, "_as_user", drop), \
              patch.object(server_import, "_operator_session", return_value=nullcontext(client)), \
              patch.object(server_import, "_preflight", side_effect=preview), \
              patch.object(server_import, "_execute_server", side_effect=execute):
@@ -135,10 +152,12 @@ class OperatorStagingTests(unittest.TestCase):
         client = SimpleNamespace(origin="https://synthetic.invalid", token="synthetic")
         with patch.object(server_import, "_runtime", return_value=self.root), \
              patch.object(server_import, "_operator_session", return_value=nullcontext(client)), \
+             patch.object(server_import, "_as_user", IdentityDrop()), \
              patch.object(server_import, "_preflight", return_value={"archive_sha256":"2" * 64}), \
              patch.object(server_import, "_execute_server") as execute:
             with self.assertRaisesRegex(MigrationError, "operator_archive_changed"):
-                server_import._staged_import(staged, "glide-vc", True, None, None, None, False, None)
+                server_import._staged_import(staged, "glide-vc", True, None, None, None, False, None,
+                                             self.account)
         execute.assert_not_called()
 
 

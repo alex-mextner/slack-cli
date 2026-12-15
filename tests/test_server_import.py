@@ -1,7 +1,7 @@
 """Independent failure-path regressions; service actions are simulated."""
 from __future__ import annotations
 
-from contextlib import nullcontext, redirect_stderr
+from contextlib import contextmanager, nullcontext, redirect_stderr
 import hashlib
 import io
 import json
@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from identity_drop import IdentityDrop
 from slack_cli import server_import as maintenance
 from slack_cli.run_log import RunLog
 
@@ -76,23 +77,47 @@ class ServerImportFailures(unittest.TestCase):
     def preflight(self, preview=None, error=None):
         source = Mock(side_effect=error, return_value=preview)
         actions = Mock(side_effect=AssertionError("maintenance reached before preflight completed"))
-        socket = SimpleNamespace(is_socket=lambda: True)
-        with patch.object(maintenance.os, "geteuid", return_value=0), \
-             patch.object(maintenance, "SOCKET", socket), patch.object(maintenance, "CONFIG", self.config), \
-             patch.object(maintenance, "_runtime", return_value=self.root), \
-             patch.object(maintenance.pwd, "getpwnam", return_value=self.account), \
-             patch.object(maintenance, "service_lock", return_value=nullcontext(self.root)), \
-             patch.object(maintenance, "staged_archive", return_value=nullcontext(SimpleNamespace(
-                 path=self.archive, directory=self.root,
-                 sha256=hashlib.sha256(self.archive.read_bytes()).hexdigest()))), \
-             patch.object(maintenance, "_operator_session", return_value=nullcontext(
-                 SimpleNamespace(origin="http://127.0.0.1:8065", token="synthetic"))), \
-             patch.object(maintenance, "import_archive", source), \
-             patch.object(maintenance, "_maintenance", actions), \
-             patch.object(maintenance, "_systemctl", actions):
+        with self.operator_environment(source, actions):
             with self.assertRaises(ValueError):
                 maintenance.server_import(self.archive, execute=True)
         actions.assert_not_called()
+
+    @contextmanager
+    def operator_environment(self, import_archive, actions, drop=None, execute_server=None):
+        staged = SimpleNamespace(
+            path=self.archive, directory=self.root,
+            sha256=hashlib.sha256(self.archive.read_bytes()).hexdigest())
+        replaced = dict(
+            SOCKET=SimpleNamespace(is_socket=lambda: True), CONFIG=self.config,
+            _runtime=Mock(return_value=self.root),
+            _as_user=drop or IdentityDrop(),
+            service_lock=Mock(return_value=nullcontext(self.root)),
+            staged_archive=Mock(return_value=nullcontext(staged)),
+            _operator_session=Mock(return_value=nullcontext(
+                SimpleNamespace(origin="http://127.0.0.1:8065", token="synthetic"))),
+            import_archive=import_archive, _maintenance=actions, _systemctl=actions,
+        )
+        if execute_server:
+            replaced["_execute_server"] = execute_server
+        with patch.multiple(maintenance, **replaced), \
+             patch.object(maintenance.os, "geteuid", return_value=0), \
+             patch.object(maintenance.pwd, "getpwnam", return_value=self.account):
+            yield
+
+    def test_preview_runs_with_the_service_identity_and_execution_does_not_nest_it(self):
+        drop, seen = IdentityDrop(), {}
+        def import_archive(archive, origin, token, **arguments):
+            seen["preview"] = (drop.dropped, arguments["state_dir"])
+            return {"conflicts": [], "missing_attachments": 0, "target_version": "12.1.1",
+                    "archive_sha256": hashlib.sha256(self.archive.read_bytes()).hexdigest()}
+        def execute_server(*arguments):
+            seen["execution"] = drop.dropped
+            return {"status": "complete"}
+        actions = Mock(side_effect=AssertionError("service action outside the stubbed execution"))
+        with self.operator_environment(import_archive, actions, drop, execute_server):
+            maintenance.server_import(self.archive, execute=True)
+        self.assertEqual(seen, {"preview": (True, self.root / "preview"), "execution": False})
+        self.assertEqual(drop.accounts, [self.account])
 
     def test_missing_backup_restores_service_and_timer(self):
         with self.patch_services(), \
