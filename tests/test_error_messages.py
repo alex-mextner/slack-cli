@@ -1,10 +1,15 @@
 """People see a next step for every error code, and only identifying details."""
 import contextlib
+import http.client
 import io
 import json
+import sqlite3
+import subprocess
 import unittest
+from unittest.mock import Mock, patch
 
 import test_importer
+from slack_cli import cli_actions
 from slack_cli.cli import main
 from slack_cli.import_bundle import write_bundle
 from slack_cli.import_identity import resolve_identities
@@ -43,6 +48,39 @@ class FriendlyErrorTests(unittest.TestCase):
                 self.assertTrue(text[0].isupper() and text.endswith("."))
                 # The text explains the code; it does not repeat another code at the reader.
                 self.assertFalse([other for other in FRIENDLY if other in text])
+
+
+class OutsideFailureTests(unittest.TestCase):
+    """Failures of helper programs, the saved progress and the network end in a sentence."""
+
+    def run_failing(self, error):
+        shown = io.StringIO()
+        with patch.dict(cli_actions.HANDLERS, {"inspect": Mock(side_effect=error)}), \
+             contextlib.redirect_stderr(shown):
+            return main(["inspect", "archive.zip"]), shown.getvalue()
+
+    def test_each_family_gets_a_next_step_and_no_traceback(self):
+        cases = (
+            (subprocess.TimeoutExpired(["/run/current-system/sw/bin/systemctl", "stop", "chatapp.service"], 360),
+             "systemctl did not finish within 360 seconds"),
+            (subprocess.CalledProcessError(3, ["/usr/bin/zfs", "list", "pool/data"]),
+             "zfs failed with exit status 3"),
+            (sqlite3.DatabaseError("file is not a database"),
+             "the saved export progress could not be read (DatabaseError)"),
+            (http.client.IncompleteRead(b"par"), "the connection ended before a whole answer arrived"),
+        )
+        for error, expected in cases:
+            with self.subTest(error=type(error).__name__):
+                code, shown = self.run_failing(error)
+                self.assertEqual(code, 1)
+                self.assertIn("slack-cli: " + expected, shown)
+                self.assertNotIn("Traceback", shown)
+                self.assertNotIn("pool/data", shown)  # the command's arguments are not echoed
+
+    def test_a_program_name_is_all_that_is_kept_of_the_command(self):
+        code, shown = self.run_failing(subprocess.CalledProcessError(1, "/usr/bin/zfs list secret-pool"))
+        self.assertIn("zfs failed with exit status 1", shown)
+        self.assertNotIn("secret-pool", shown)
 
 
 class SafeDetailTests(unittest.TestCase):

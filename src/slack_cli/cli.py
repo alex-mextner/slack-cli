@@ -138,6 +138,39 @@ def _stderr(text):
         pass
 
 
+def _expected_failures():
+    """What a person can run into that is not a bug. Imported late so --help stays fast."""
+    import http.client
+    import sqlite3
+    import subprocess
+    return (ValueError, OSError, RuntimeError, KeyError, TypeError, zipfile.BadZipFile,
+            subprocess.SubprocessError, sqlite3.Error, http.client.HTTPException)
+
+
+def _program(command):
+    first = command[0] if isinstance(command, (list, tuple)) and command else str(command).split(" ")[0]
+    return Path(str(first)).name or "a helper program"
+
+
+def _failure_sentence(exc):
+    """A next step for failures that come from outside the tool; the error's own text otherwise."""
+    import http.client
+    import sqlite3
+    import subprocess
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return (_program(exc.cmd) + " did not finish within " + format(exc.timeout, "g") +
+                " seconds. Run the command again; if it keeps happening, check that program or service.")
+    if isinstance(exc, subprocess.CalledProcessError):
+        return (_program(exc.cmd) + " failed with exit status " + str(exc.returncode) + ". Check that it is "
+                "installed and that this account may run it, then run the command again.")
+    if isinstance(exc, sqlite3.Error):
+        return ("the saved export progress could not be read (" + type(exc).__name__ + "). Close any other "
+                "slack-cli using the same archive, or export to a new file.")
+    if isinstance(exc, http.client.HTTPException):
+        return "the connection ended before a whole answer arrived. Run the command again; completed work is kept."
+    return safe_text(exc)
+
+
 def main(argv=None):
     os.umask(0o077)
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -153,13 +186,13 @@ def main(argv=None):
             _stderr("slack-cli: stopped; unfinished exports retain their checkpoint.")
             log.exit_code = 130
             return 130
-        except (ValueError, OSError, RuntimeError, KeyError, TypeError, zipfile.BadZipFile) as exc:
+        except _expected_failures() as exc:
             log.exit_code = 1
             details = safe_error_details(exc)
             log.event("error", code=getattr(exc, "code", exc.__class__.__name__), details=details)
             if details:
                 _stderr(json.dumps(details, ensure_ascii=False))
-            _stderr("slack-cli: " + safe_text(exc))
+            _stderr("slack-cli: " + _failure_sentence(exc))
             return 1
 
 
