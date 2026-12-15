@@ -26,7 +26,8 @@ const stages = {
 };
 const statuses = {idle:"Ready",running:"Running",preview:"Ready for review",
   completed:"Complete",completed_with_exceptions:"Exceptions reported",error:"Needs attention",
-  cancelled:"Paused",interrupted:"Ready to resume",transferred:"Sent to operator"};
+  cancelled:"Paused",interrupted:"Ready to resume",transferred:"Sent to operator",
+  import_pending:"Import still running"};
 
 async function api(path, data) {
   if (!secret) throw new Error("Open the setup window with slack-cli to get a link for this session.");
@@ -324,7 +325,7 @@ function eventRow(item) {
   return row;
 }
 function renderJobDetails(job) {
-  $("job-error").hidden=!job.error;
+  $("job-error").hidden=!job.error || job.status==="import_pending";
   $("job-error").textContent=job.error||"";
   $("review-target").textContent=latest.parameters.server_url+" · team "+latest.parameters.team;
   renderSummary(job.summary);
@@ -351,6 +352,12 @@ function archiveReadyProgress(job) {
     "The export finished and the archive is saved"+saved+". Only the preview failed: read the error below, fix it, "+
     "then choose Prepare migration again. Nothing is exported twice."];
 }
+function importPendingProgress(job) {
+  const id=job.error_details?.job_id;
+  return ["Import still running on the server",
+    "The Mattermost job"+(id?" "+id:"")+" was not cancelled and is still importing. Do not start another import. "+
+    "When it has finished, choose Prepare migration again to verify and complete the import."];
+}
 function jobProgressText(job,event) {
   if (job.status==="running") {
     const retry=event.retry_in_seconds||event.wait_seconds;
@@ -360,6 +367,7 @@ function jobProgressText(job,event) {
   }
   if (["completed","completed_with_exceptions"].includes(job.status)) return completedProgress(job);
   if (job.status==="error"&&job.archive_ready) return archiveReadyProgress(job);
+  if (job.status==="import_pending") return importPendingProgress(job);
   const terminal={
     preview:["Migration ready for review","Review the summary and available actions below."],
     error:["Operation stopped","Review the error below and choose the next action."],

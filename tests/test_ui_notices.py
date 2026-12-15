@@ -303,6 +303,17 @@ class WizardNoticeTests(unittest.TestCase):
         self.change_job("error", "history")
         self.assertEqual(self.browser("get", "text", "#progress-label"), "Operation stopped")
 
+    def test_a_native_import_left_running_is_pending_not_a_stopped_operation(self):
+        self.change_job("import_pending", "importing", error="The job is still running.",
+                        error_details={"job_id": "job-7", "status": "in_progress"})
+        self.assertEqual(self.browser("get", "text", "#progress-label"),
+                         "Import still running on the server")
+        detail = self.browser("get", "text", "#progress-detail")
+        self.assertIn("job-7", detail)
+        self.assertIn("Do not start another import", detail)
+        self.assertEqual(self.browser("get", "text", "#job-badge"), "Import still running")
+        self.assertEqual(self.browser("eval", 'document.getElementById("job-error").hidden'), "true")
+
     def change_job(self, status, stage, **extra):
         with self.fixture.changed:
             before = self.fixture.status_reads

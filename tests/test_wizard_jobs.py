@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from slack_cli.auth_store import ProfileStore
 from slack_cli.auth_http import AuthError
+from slack_cli.migration_common import MigrationError
 from slack_cli.wizard_jobs import MigrationJobs
 
 
@@ -31,6 +32,31 @@ class WizardJobTests(unittest.TestCase):
             self.jobs.worker.join(timeout=5)
         self.assertEqual(run.call_args.kwargs["expected_plan_digest"],"reviewed-plan")
         self.assertEqual(self.jobs.snapshot()["job"]["status"],"completed")
+
+    def test_an_import_left_running_by_a_wait_that_ran_out_is_pending_not_failed(self):
+        summary={"messages":2,"conversations":1,"replies":1,"unavailable":0,"downloaded":1}
+        pending=MigrationError("native_import_pending",job_id="job-7",status="in_progress",
+                               receipt=str(self.root/"pending.json"))
+        with patch("slack_cli.archive_input.inspect_archive",return_value=summary), patch(
+                "slack_cli.auth.ensure",return_value={"access_token":"synthetic"}), patch(
+                "slack_cli.importer.import_archive",side_effect=pending):
+            self.jobs.start("import",{})
+            self.jobs.worker.join(timeout=5)
+        job=self.jobs.snapshot()["job"]
+        self.assertEqual((job["status"],job["error_code"]),("import_pending","native_import_pending"))
+        self.assertEqual(job["error_details"]["job_id"],"job-7")
+        self.assertIn("Do not start another import",job["error"])
+        with self.assertRaisesRegex(ValueError,"Prepare and review"):
+            self.jobs.start("import",{})  # only a fresh, reviewed preview can start an import again
+
+    def test_every_other_failure_of_an_import_stays_an_error(self):
+        summary={"messages":2,"conversations":1,"replies":1,"unavailable":0,"downloaded":1}
+        with patch("slack_cli.archive_input.inspect_archive",return_value=summary), patch(
+                "slack_cli.auth.ensure",return_value={"access_token":"synthetic"}), patch(
+                "slack_cli.importer.import_archive",side_effect=MigrationError("native_import_failed",job_id="job-8")):
+            self.jobs.start("import",{})
+            self.jobs.worker.join(timeout=5)
+        self.assertEqual(self.jobs.snapshot()["job"]["status"],"error")
 
     def matched_preview(self):
         self.jobs.job["result"]={"status":"preview","plan_digest":"reviewed-plan",

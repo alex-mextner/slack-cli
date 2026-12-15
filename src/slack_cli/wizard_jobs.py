@@ -323,7 +323,10 @@ class MigrationJobs:
             if summary is not None:
                 # The archive is complete and saved; only the step after it failed.
                 self.job.update(archive_ready=True, summary=summary or self.job.get("summary"))
-            self.job.update(status="cancelled" if cancelled else "error", cancellable=False,
+            status = "cancelled" if cancelled else "error"
+            if getattr(exc, "code", None) == "native_import_pending":
+                status = "import_pending"  # left running on purpose: not a failure, not safe to repeat
+            self.job.update(status=status, cancellable=False,
                             error=safe_text(exc), error_code=getattr(exc, "code", exc.__class__.__name__),
                             error_details=safe_error_details(exc))
             self._persist()
