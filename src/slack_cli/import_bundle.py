@@ -20,7 +20,7 @@ from .migration_common import (
     digest_file,
 )
 from .migration_render import render_history
-from .import_emoji import emoji_assets
+from .import_emoji_target import scoped_catalog
 
 
 def source_key(workspace, row):
@@ -337,7 +337,8 @@ def _write_native(
     if hasattr(archive, "target_emoji_assets"):
         assets, aliases = archive.target_emoji_assets, archive.emoji_aliases
     else:
-        assets, aliases = emoji_assets(archive)
+        # Offline: no destination to ask, so every image is written under its scoped name.
+        assets, aliases = scoped_catalog(archive)
         archive.emoji_aliases = aliases
     records = _records(
         archive, users, channels, existing, allow_missing, selected, create_team, assets

@@ -59,11 +59,22 @@ def _source_catalog(archive):
     return archive.emoji_assets, dict(getattr(archive, "emoji_aliases", {}))
 
 
-def prepare_emoji(client, archive):
-    """Read-only preflight; only absent content-scoped images enter native writes."""
+def scoped_catalog(archive):
+    """The archive's emoji under their workspace-scoped names, and the alias map for text.
+
+    Pure: the names depend only on the workspace, the emoji name and its image, so the
+    offline bundle writer and the live importer give the same source emoji the same name.
+    """
     sources, aliases = _source_catalog(archive)
     expected = [_expected_asset(archive.workspace, source)
                 for source in sorted(sources, key=lambda item: item["name"])]
+    aliases.update({asset["source_name"]: asset["name"] for asset in expected})
+    return expected, aliases
+
+
+def prepare_emoji(client, archive):
+    """Read-only preflight; only absent content-scoped images enter native writes."""
+    expected, aliases = scoped_catalog(archive)
     missing = []
     for asset in expected:
         row = _lookup(client, asset["name"])
@@ -71,7 +82,6 @@ def prepare_emoji(client, archive):
             missing.append(asset)
         else:
             _matching_image(client, asset, row, "destination_emoji_conflict")
-        aliases[asset["source_name"]] = asset["name"]
     archive.expected_emoji_assets = expected
     archive.target_emoji_assets = missing
     archive.emoji_aliases = aliases

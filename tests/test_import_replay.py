@@ -14,6 +14,7 @@ from slack_cli.archive_input import Archive
 from slack_cli.import_bundle import write_bundle, native_post
 from slack_cli.import_channels import channel_plans
 from slack_cli.import_identity import resolve_identities
+from slack_cli.import_emoji_target import _target_name
 from slack_cli.import_updates import plan_updates
 from slack_cli.mm_api import Mattermost
 
@@ -219,8 +220,11 @@ class ReplayTests(unittest.TestCase):
                 json.loads(line) for line in archive.read("import.jsonl").splitlines()
             ]
             records = [row["emoji"] for row in records if row["type"] == "emoji"]
+            digest = hashlib.sha256(data).hexdigest()
             self.assertEqual(
-                {row["name"] for row in records}, {"custom", "custom_alias"}
+                {row["name"] for row in records},
+                {_target_name("TTEST01", {"name": name, "sha256": digest})
+                 for name in ("custom", "custom_alias")},
             )
             for row in records:
                 self.assertEqual(archive.read("data/" + row["image"]), data)
