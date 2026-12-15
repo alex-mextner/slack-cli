@@ -344,6 +344,13 @@ function completedProgress(job) {
   return [label,exported?"Export complete. You can send the archive to an operator or import it into Mattermost.":
     "Migration complete. The final report is below."];
 }
+function archiveReadyProgress(job) {
+  const count=job.summary?.messages;
+  const saved=count!==undefined?" ("+Number(count).toLocaleString("en-US")+" messages)":"";
+  return ["Archive ready — preview needs attention",
+    "The export finished and the archive is saved"+saved+". Only the preview failed: read the error below, fix it, "+
+    "then choose Prepare migration again. Nothing is exported twice."];
+}
 function jobProgressText(job,event) {
   if (job.status==="running") {
     const retry=event.retry_in_seconds||event.wait_seconds;
@@ -352,6 +359,7 @@ function jobProgressText(job,event) {
       retry?"Slack requested a wait of "+retry+" seconds. Export will resume automatically.":detail];
   }
   if (["completed","completed_with_exceptions"].includes(job.status)) return completedProgress(job);
+  if (job.status==="error"&&job.archive_ready) return archiveReadyProgress(job);
   const terminal={
     preview:["Migration ready for review","Review the summary and available actions below."],
     error:["Operation stopped","Review the error below and choose the next action."],

@@ -306,9 +306,24 @@ class MigrationJobs:
             self._persist()
             self._log({"stage": "handoff_complete", "status": "transferred", "bytes": result["bytes"]})
 
+    def _finished_export_summary(self):
+        """What a finished export holds, when this job produced one and a later step failed."""
+        archive = self.job.get("archive") if self.job.get("export_report") else None
+        if not archive:
+            return None
+        from .archive_input import inspect_archive
+        try:
+            return inspect_archive(archive)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            return {}
+
     def _failed(self, exc):
         cancelled = exc.__class__.__name__ == "ExportCancelled" or self.cancelled.is_set()
+        summary = None if cancelled else self._finished_export_summary()
         with self.lock:
+            if summary is not None:
+                # The archive is complete and saved; only the step after it failed.
+                self.job.update(archive_ready=True, summary=summary or self.job.get("summary"))
             self.job.update(status="cancelled" if cancelled else "error", cancellable=False,
                             error=safe_text(exc), error_code=getattr(exc, "code", exc.__class__.__name__),
                             error_details=safe_error_details(exc))

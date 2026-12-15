@@ -132,6 +132,32 @@ class WizardJobTests(unittest.TestCase):
         self.assertEqual(state["job"]["status"],"error")
         self.assertEqual(state["job"]["archive"],state["parameters"]["output"])
         self.assertTrue(Path(state["job"]["archive"]).is_file())
+        # The failure names the preview, and the finished archive is reported as complete.
+        self.assertTrue(state["job"]["archive_ready"])
+        self.assertEqual(state["job"]["summary"]["messages"],1)
+        self.assertIn("Connect Mattermost again",state["job"]["error"])
+        self.assertEqual((state["parameters"]["source"],state["parameters"]["archive"]),
+                         ("archive",state["parameters"]["output"]))
+
+    def test_a_failed_preview_of_a_saved_archive_does_not_claim_an_export(self):
+        summary={"messages":1,"conversations":1,"replies":0,"unavailable":0,"downloaded":0}
+        with patch("slack_cli.archive_input.inspect_archive",return_value=summary), patch(
+                "slack_cli.auth.ensure",side_effect=AuthError("Connect Mattermost again")):
+            self.jobs.start("prepare",{})
+            self.jobs.worker.join(timeout=5)
+        job=self.jobs.snapshot()["job"]
+        self.assertEqual(job["status"],"error")
+        self.assertNotIn("archive_ready",job)
+
+    def test_an_export_that_failed_is_not_reported_as_ready(self):
+        credential={"workspace_id":"TEXAMPLE1","user_id":"UOWNER01","access_token":"synthetic"}
+        with patch("slack_cli.exporter.export",side_effect=RuntimeError("Slack is unavailable")), patch(
+                "slack_cli.auth.ensure",return_value=credential):
+            self.jobs.start("prepare",{"archive":"","source":"slack"})
+            self.jobs.worker.join(timeout=5)
+        job=self.jobs.snapshot()["job"]
+        self.assertEqual(job["status"],"error")
+        self.assertNotIn("archive_ready",job)
 
     def test_private_resume_state_omits_provider_credentials(self):
         self.jobs.job["result"]={"access_token":"synthetic-private","refresh_token":"synthetic-refresh"}

@@ -290,12 +290,25 @@ class WizardNoticeTests(unittest.TestCase):
                      ' && document.getElementById("confirm-identities").checked===false')
         self.assertEqual(self.browser("eval", 'document.getElementById("execute-import").disabled'), "true")
 
-    def change_job(self, status, stage):
+    def test_a_failed_preview_after_a_finished_export_says_the_archive_is_ready(self):
+        self.change_job("error", "exported", archive_ready=True, error="Connect Mattermost again",
+                        archive="/tmp/source.zip")
+        self.assertEqual(self.browser("get", "text", "#progress-label"),
+                         "Archive ready \u2014 preview needs attention")
+        detail = self.browser("get", "text", "#progress-detail")
+        self.assertIn("archive is saved (2 messages)", detail)
+        self.assertIn("Nothing is exported twice", detail)
+        self.assertEqual(self.browser("get", "text", "#job-error"), "Connect Mattermost again")
+        self.assertIn("messages", self.browser("get", "text", "#summary"))
+        self.change_job("error", "history")
+        self.assertEqual(self.browser("get", "text", "#progress-label"), "Operation stopped")
+
+    def change_job(self, status, stage, **extra):
         with self.fixture.changed:
             before = self.fixture.status_reads
             self.fixture.job_override = {"status": status, "stage": stage,
                                          "progress": {"stage": "waiting", "retry_in_seconds": 23,
-                                                      "message": "stale active message"}}
+                                                      "message": "stale active message"}, **extra}
             ready = self.fixture.changed.wait_for(lambda: self.fixture.status_reads > before, timeout=5)
             target_poll = self.fixture.status_reads
         self.assertTrue(ready)
