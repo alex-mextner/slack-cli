@@ -184,7 +184,7 @@ def _receipt(archive, target, reply, sha256, size, team, diagnostic):
     return {"status": "transferred", "archive": str(archive), "sha256": sha256, "bytes": size,
             "tool": runtime_identity(),
             "destination": target, "remote_archive": remote_path, "already_present": reply["status"] == "already_present",
-            "server_command": shlex.join(command), "server_execute_command": shlex.join([*command, "--execute"]),
+            "server_command": shlex.join(command), "server_execute_command": shlex.join([*command, "--execute", "--plan-digest", "DIGEST_FROM_THE_PREVIEW"]),
             "operator_ssh_command": shlex.join([*ssh_prefix(target), shlex.join(command)]),
             "requires_operator": True, "ssh_log": diagnostic}
 

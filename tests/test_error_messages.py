@@ -41,7 +41,8 @@ class FriendlyErrorTests(unittest.TestCase):
         for code, text in FRIENDLY.items():
             with self.subTest(code=code):
                 self.assertTrue(text[0].isupper() and text.endswith("."))
-                self.assertNotIn("_", text)
+                # The text explains the code; it does not repeat another code at the reader.
+                self.assertFalse([other for other in FRIENDLY if other in text])
 
 
 class SafeDetailTests(unittest.TestCase):

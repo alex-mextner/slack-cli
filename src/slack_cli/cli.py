@@ -75,6 +75,13 @@ def _export_parser(commands):
     p.add_argument("--allow-partial", action="store_true", help="explicitly package a marked partial archive")
 
 
+def _approval_arguments(parser, action):
+    parser.add_argument("--plan-digest", metavar="DIGEST",
+                        help="the plan_digest printed by the preview you reviewed; " + action + " runs only that exact plan")
+    parser.add_argument("--confirm-identity-matches", action="store_true",
+                        help="confirm the authors the preview lists as matched to existing accounts only by the email the archive claims")
+
+
 def _import_parsers(commands):
     p = commands.add_parser("import", help="preview and run native Mattermost historical import")
     p.add_argument("archive", type=Path)
@@ -84,6 +91,7 @@ def _import_parsers(commands):
     p.add_argument("--dry-run", action="store_true", help="only produce the import preview")
     p.add_argument("--no-browser", action="store_true", help="require an existing connected account")
     p.add_argument("--allow-missing-attachments", action="store_true")
+    _approval_arguments(p, "import")
     p = commands.add_parser("server-import", help="managed server operator: preview or execute local native import")
     p.add_argument("archive", type=Path)
     p.add_argument("--team", default="glide-vc")
@@ -91,6 +99,7 @@ def _import_parsers(commands):
     p.add_argument("--state-dir", type=Path)
     p.add_argument("--execute", action="store_true", help="explicitly execute the managed maintenance import")
     p.add_argument("--allow-missing-attachments", action="store_true")
+    _approval_arguments(p, "execution")
     p.add_argument("--oauth-stdin", action="store_true", help="operator pipe input; never paste tokens")
     p.add_argument("--ssh-host", help="run on this explicitly selected existing SSH host")
     p.add_argument("--ssh-user", default="", help="existing operator SSH account")

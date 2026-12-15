@@ -40,7 +40,7 @@ An ordinary Mattermost member receives an operator handoff instead of an adminis
 slack-cli server-import /absolute/path/to/slack-archive.zip --team glide-vc
 ```
 
-That command previews the import. After reviewing it, the operator runs the same command with `--execute`. Running the utility never grants a member administrator privileges.
+That command previews the import and prints its `plan_digest`. After reviewing it, the operator runs the same command with `--execute --plan-digest DIGEST_FROM_THE_PREVIEW`; authors matched to an existing active account only by the archive's email also need `--confirm-identity-matches` or an identity map row. Running the utility never grants a member administrator privileges.
 
 ## Send an archive through existing SSH access
 
@@ -58,7 +58,7 @@ Add `--ssh-user EXISTING_USER` and `--ssh-port PORT` when the existing SSH confi
 
 The receiver needs only the existing Linux shell and GNU core utilities; no server Python installation is required for transfer. It creates a private `0700` leaf directory if its parent already exists, writes the archive with `0600` permissions, checks the received byte count and SHA256, and publishes it without overwriting another file. Repeating the same archive verifies the already present file. An interrupted or conflicting transfer does not replace a completed archive.
 
-The receipt gives the actual server path, verified digest, exact operator preview command, and the separate `--execute` command. Transfer itself starts no Mattermost import. A member without authorized SSH access can give the archive and portable utility to their existing operator through the organization's approved private route.
+The receipt gives the actual server path, verified digest, exact operator preview command, and the separate `--execute` command, which takes the digest printed by that preview. Transfer itself starts no Mattermost import. A member without authorized SSH access can give the archive and portable utility to their existing operator through the organization's approved private route.
 
 ## Reopening the application
 
@@ -113,7 +113,7 @@ slack-cli server-import /absolute/server/path/archive.zip \
 
 Use `--ssh-user root` and `--ssh-port 22222` when those are the authorized operator coordinates; otherwise the normal SSH configuration supplies them. The managed command needs the existing server operator account and an active Mattermost administrator whose identity matches the declared owner. It does not grant administrator access to an ordinary user.
 
-After checking the preview, repeat the same command with `--execute`. Add `--identities /absolute/server/path/identity-map.json` when reusing an existing migration map. Archive, identity-map and state paths in this mode refer to the server. The explicit SSH host uses existing credentials and known-host verification. No token is placed in process arguments, files or the archive: the utility passes a minimal, bounded credential packet over the encrypted SSH stdin pipe. The server checks the declared public origin, immutable user ID, owner email and administrator role before preflight or maintenance. The borrowed browser login remains connected after success or failure.
+After checking the preview, repeat the same command with `--execute --plan-digest DIGEST_FROM_THE_PREVIEW`. Add `--identities /absolute/server/path/identity-map.json` when reusing an existing migration map. Archive, identity-map and state paths in this mode refer to the server. The explicit SSH host uses existing credentials and known-host verification. No token is placed in process arguments, files or the archive: the utility passes a minimal, bounded credential packet over the encrypted SSH stdin pipe. The server checks the declared public origin, immutable user ID, owner email and administrator role before preflight or maintenance. The borrowed browser login remains connected after success or failure.
 
 The server command finds `slack-cli` on the SSH account's PATH or in its standard user-local installation. A different installation can be selected with `--remote-executable /absolute/path/to/slack-cli`; this avoids reliance on sudo's restricted PATH. Install the received portable bundle for that operator account using its normal installer before the first server import. The installer provides its private Python environment, and the importer uses the verified matching mmctl already supplied by the managed ChatApp runtime. No separate mmctl login is needed.
 

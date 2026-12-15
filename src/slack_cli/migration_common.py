@@ -24,6 +24,15 @@ def require(condition, code, **details):
         raise MigrationError(code, **details)
 
 
+def reviewed_plan_digest(value):
+    """The plan digest printed by a preview: 64 lowercase hexadecimal digits."""
+    require(
+        isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None,
+        "invalid_plan_digest",
+    )
+    return value
+
+
 def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 

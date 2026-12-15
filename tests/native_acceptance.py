@@ -297,6 +297,17 @@ def acceptance_with_client(root, log, client, owner, member):
         state_dir=root / "state",
         progress=log.progress,
     )
+    # The archive names existing accounts only by email, which anyone could have edited.
+    assert [row["slack_id"] for row in preview["unconfirmed_identity_matches"]] == ["UMEMBER", "UOWNER"]
+    try:
+        import_archive(
+            source, ORIGIN, token, team="slack-test", mmctl_binary=binary,
+            expected_plan_digest=preview["plan_digest"], state_dir=root / "state", progress=log.progress,
+        )
+    except MigrationError as error:
+        assert error.code == "identity_match_unconfirmed", error.code
+    else:
+        raise AssertionError("email-only matches were imported without confirmation")
     first = import_archive(
         source,
         ORIGIN,
@@ -304,6 +315,7 @@ def acceptance_with_client(root, log, client, owner, member):
         team="slack-test",
         mmctl_binary=binary,
         expected_plan_digest=preview["plan_digest"],
+        confirm_identity_matches=True,
         state_dir=root / "state",
         progress=log.progress,
     )
@@ -325,6 +337,7 @@ def acceptance_with_client(root, log, client, owner, member):
         token,
         team="slack-test",
         mmctl_binary=binary,
+        confirm_identity_matches=True,
         state_dir=root / "state",
         progress=log.progress,
     )
@@ -345,6 +358,7 @@ def acceptance_with_client(root, log, client, owner, member):
         local_socket=os.environ.get("NATIVE_MM_SOCKET"),
         team="slack-test",
         mmctl_binary=binary,
+        confirm_identity_matches=True,
         state_dir=root / "state",
         progress=log.progress,
     )
@@ -390,6 +404,7 @@ def acceptance_with_client(root, log, client, owner, member):
         "source_edit_same_post_id": True,
         "self_direct_messages": 2,
         "pagination_posts": PAGING_POSTS,
+        "email_only_matches_refused_until_confirmed": True,
         "equal_millisecond_page_boundary_preserved": True,
         "passwords_and_file_ids_preserved": True,
         "native_membership_notices": len(notices),

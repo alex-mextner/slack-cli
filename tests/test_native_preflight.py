@@ -69,7 +69,8 @@ class NativePreflightTests(unittest.TestCase):
              patch.object(server_import, "_systemctl", self.actions), \
              patch.object(importer, "Mattermost", return_value=self.client):
             return server_import.server_import(
-                self.fixture.source, execute=execute, state_dir=self.fixture.root / "state")
+                self.fixture.source, execute=execute, state_dir=self.fixture.root / "state",
+                expected_plan_digest="f" * 64 if execute else None)
 
     def assert_read_only(self):
         self.actions.assert_not_called()

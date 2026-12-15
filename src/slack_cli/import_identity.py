@@ -122,17 +122,26 @@ def _may_create(explicit):
 
 
 def _match(source, targets, explicit, workspace):
+    """The existing account for a Slack user and what the match rests on.
+
+    The basis is identity_map (the operator named the account), archive_email (only the
+    email the archive claims for the user), historical_account (a disabled account of an
+    earlier import) or new.
+    """
     username = explicit.get("username")
     source_email = source.get("email") or source.get("profile", {}).get("email")
     candidates = _candidates(username, source_email, targets)
+    basis = "identity_map" if username else "archive_email"
     if not candidates and not username:
         candidates = _historical_candidate(source, targets, workspace)
+        basis = "historical_account"
     require(len(candidates) <= 1, "ambiguous_identity", slack_id=source["id"])
     existing_id = explicit.get("target_existing_user_id")
     if existing_id:
         require(
             candidates and candidates[0]["id"] == existing_id, "identity_target_changed"
         )
+        basis = "identity_map"
     if username and not candidates:
         # A misspelt username must not quietly become a new account that then
         # receives the person's whole history.
@@ -142,7 +151,7 @@ def _match(source, targets, explicit, workspace):
             slack_id=source["id"],
             username=username,
         )
-    return candidates[0] if candidates else None
+    return (candidates[0], basis) if candidates else (None, "new")
 
 
 def _new_identity(source, explicit, targets, workspace):
@@ -189,7 +198,7 @@ def resolve_identities(archive, targets, identity_map=None):
     explicit = load_mapping(identity_map, archive)
     users, used = {}, set()
     for uid, source in sorted(source_users(archive).items()):
-        target = _match(source, targets, explicit.get(uid, {}), archive.workspace)
+        target, basis = _match(source, targets, explicit.get(uid, {}), archive.workspace)
         if target:
             result = {
                 "slack_id": uid,
@@ -200,15 +209,30 @@ def resolve_identities(archive, targets, identity_map=None):
                 "disabled": bool(target.get("delete_at")),
                 "kind": source.get("kind", "human"),
                 "needs_workspace_proof": target.get("needs_workspace_proof", False),
+                "basis": basis,
             }
         else:
-            result = _new_identity(
-                source, explicit.get(uid, {}), targets, archive.workspace
-            )
+            result = {
+                **_new_identity(source, explicit.get(uid, {}), targets, archive.workspace),
+                "basis": basis,
+            }
         require(result["username"] not in used, "noninjective_identity_map")
         used.add(result["username"])
         users[uid] = result
     return users
+
+
+def unconfirmed_matches(users):
+    """Authors bound to an existing active account only by the email the archive claims.
+
+    The archive is unauthenticated input: whoever hands it over can write any email into
+    it, so such a match must be confirmed by a person before any history is attributed.
+    """
+    return [
+        {"slack_id": uid, "username": user["username"], "email": user["email"]}
+        for uid, user in sorted(users.items())
+        if user.get("basis") == "archive_email" and not user["disabled"]
+    ]
 
 
 def verify_historical_workspaces(users, posts):

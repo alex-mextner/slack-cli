@@ -116,8 +116,9 @@ class OperatorStagingTests(unittest.TestCase):
             self.source.unlink()
             self.source.write_bytes(b"replacement after preview")
             identities.write_text('{"UONE":"changed-user"}')
-            return {"archive_sha256": hashlib.sha256(original).hexdigest(), "target_version":"12.1.1"}
-        def execute(archive, team, upstream, api, progress, mapping, state, missing, version):
+            return {"archive_sha256": hashlib.sha256(original).hexdigest(), "target_version":"12.1.1",
+                    "plan_digest": "e" * 64, "unconfirmed_identity_matches": []}
+        def execute(archive, team, upstream, api, progress, mapping, state, missing, version, **approval):
             self.assertFalse(drop.dropped)
             self.assertEqual(Path(archive).read_bytes(), original)
             self.assertEqual(mapping, {"UONE":"original-user"})
@@ -134,8 +135,8 @@ class OperatorStagingTests(unittest.TestCase):
              patch.object(server_import, "_operator_session", return_value=nullcontext(client)), \
              patch.object(server_import, "_preflight", side_effect=preview), \
              patch.object(server_import, "_execute_server", side_effect=execute):
-            self.assertEqual(server_import.server_import(self.source, execute=True,
-                             identity_map=identities)["status"], "complete")
+            self.assertEqual(server_import.server_import(self.source, execute=True, identity_map=identities,
+                             expected_plan_digest="e" * 64)["status"], "complete")
         self.assertEqual(list((self.root / "runtime").glob("archive-*")), [])
 
     def test_legacy_list_identity_map_remains_supported_and_is_copied(self):

@@ -89,28 +89,43 @@ def export_command(ns, log):
 
 def import_command(ns, log):
     from .importer import import_archive
+    from .migration_common import reviewed_plan_digest
     credential = auth.ensure("mattermost", origin=ns.server, browser=not ns.no_browser)
     settings = {"team": ns.team, "progress": log.progress, "identity_map": ns.identities,
                 "allow_missing_attachments": ns.allow_missing_attachments}
-    preview = import_archive(ns.archive, ns.server, credential["access_token"], execute=False, **settings)
-    if ns.dry_run or preview.get("requires_operator"):
+    if ns.plan_digest is not None:
+        reviewed_plan_digest(ns.plan_digest)
+    if ns.dry_run or ns.plan_digest is None:
+        preview = import_archive(ns.archive, ns.server, credential["access_token"], execute=False, **settings)
         output(preview)
-        return 0 if ns.dry_run else 2
-    log.event("reviewed_preview", messages=preview.get("messages"), destination=ns.server)
+        if ns.dry_run:
+            return 0
+        if not preview.get("requires_operator"):
+            print("slack-cli: nothing was imported. Review the preview, then run this command again with "
+                  "--plan-digest " + preview["plan_digest"], file=sys.stderr)
+        return 2
+    # The digest names the preview a person reviewed; import_archive refuses any other plan.
+    log.event("operator_confirmed_plan", plan_digest=ns.plan_digest, destination=ns.server)
     result = import_archive(ns.archive, ns.server, credential["access_token"], execute=True,
-                            expected_plan_digest=preview["plan_digest"], **settings)
+                            expected_plan_digest=ns.plan_digest,
+                            confirm_identity_matches=ns.confirm_identity_matches, **settings)
     output(result)
     return 0
 
 
 def server_import_command(ns, log):
-    from .migration_common import require
+    from .migration_common import require, reviewed_plan_digest
     from .operator_credentials import read_credential
     from .server_import import server_import
     require(not (ns.ssh_host and ns.oauth_stdin), "operator_auth_mode_conflict")
+    require(not ns.execute or ns.plan_digest is not None, "server_import_plan_digest_required")
+    if ns.plan_digest is not None:
+        reviewed_plan_digest(ns.plan_digest)
     settings = {"team": ns.team, "execute": ns.execute, "progress": log.progress,
                 "identity_map": ns.identities, "state_dir": ns.state_dir,
-                "allow_missing_attachments": ns.allow_missing_attachments}
+                "allow_missing_attachments": ns.allow_missing_attachments,
+                "expected_plan_digest": ns.plan_digest,
+                "confirm_identity_matches": ns.confirm_identity_matches}
     if ns.ssh_host:
         from .operator_remote import import_remote
         profile = auth.ensure("mattermost", origin=ns.server, browser=False)
@@ -125,6 +140,9 @@ def server_import_command(ns, log):
             if credential is not None:
                 credential.clear()
     output(result)
+    if not ns.execute and result.get("plan_digest"):
+        print("slack-cli: nothing was changed. Review the preview, then run this command again with "
+              "--execute --plan-digest " + result["plan_digest"], file=sys.stderr)
     return 0
 
 

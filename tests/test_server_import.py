@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 
 from identity_drop import IdentityDrop
 from slack_cli import server_import as maintenance
+DIGEST = "d" * 64
 from slack_cli.run_log import RunLog
 
 
@@ -79,7 +80,7 @@ class ServerImportFailures(unittest.TestCase):
         actions = Mock(side_effect=AssertionError("maintenance reached before preflight completed"))
         with self.operator_environment(source, actions):
             with self.assertRaises(ValueError):
-                maintenance.server_import(self.archive, execute=True)
+                maintenance.server_import(self.archive, execute=True, expected_plan_digest=DIGEST)
         actions.assert_not_called()
 
     @contextmanager
@@ -109,15 +110,76 @@ class ServerImportFailures(unittest.TestCase):
         def import_archive(archive, origin, token, **arguments):
             seen["preview"] = (drop.dropped, arguments["state_dir"])
             return {"conflicts": [], "missing_attachments": 0, "target_version": "12.1.1",
+                    "plan_digest": DIGEST, "unconfirmed_identity_matches": [],
                     "archive_sha256": hashlib.sha256(self.archive.read_bytes()).hexdigest()}
-        def execute_server(*arguments):
+        def execute_server(*arguments, **options):
             seen["execution"] = drop.dropped
             return {"status": "complete"}
         actions = Mock(side_effect=AssertionError("service action outside the stubbed execution"))
         with self.operator_environment(import_archive, actions, drop, execute_server):
-            maintenance.server_import(self.archive, execute=True)
+            maintenance.server_import(self.archive, execute=True, expected_plan_digest=DIGEST)
         self.assertEqual(seen, {"preview": (True, self.root / "preview"), "execution": False})
         self.assertEqual(drop.accounts, [self.account])
+
+    def reviewed_preview(self, matches=()):
+        return {"conflicts": [], "missing_attachments": 0, "target_version": "12.1.1",
+                "plan_digest": DIGEST, "unconfirmed_identity_matches": list(matches),
+                "archive_sha256": hashlib.sha256(self.archive.read_bytes()).hexdigest()}
+
+    def execute_approved(self, preview, **options):
+        execution = Mock(return_value={"status": "complete"})
+        actions = Mock(side_effect=AssertionError("service action outside the stubbed execution"))
+        with self.operator_environment(Mock(return_value=preview), actions, execute_server=execution):
+            try:
+                return maintenance.server_import(self.archive, execute=True, **options), execution
+            except ValueError:
+                execution.assert_not_called()
+                raise
+
+    def test_execution_needs_the_digest_of_a_reviewed_plan_before_anything_is_staged(self):
+        import_archive = Mock(side_effect=AssertionError("the archive was read without a reviewed plan"))
+        actions = Mock(side_effect=AssertionError("service action without a reviewed plan"))
+        with self.operator_environment(import_archive, actions):
+            with self.assertRaisesRegex(ValueError, "server_import_plan_digest_required"):
+                maintenance.server_import(self.archive, execute=True)
+            for value in ("", "D" * 64, "d" * 63, 5):
+                with self.subTest(value=value):
+                    with self.assertRaisesRegex(ValueError, "invalid_plan_digest"):
+                        maintenance.server_import(self.archive, execute=True, expected_plan_digest=value)
+        import_archive.assert_not_called()
+
+    def test_a_preview_alone_needs_no_digest(self):
+        actions = Mock(side_effect=AssertionError("service action during preview"))
+        with self.operator_environment(Mock(return_value=self.reviewed_preview()), actions):
+            self.assertEqual(maintenance.server_import(self.archive)["plan_digest"], DIGEST)
+
+    def test_a_plan_other_than_the_reviewed_one_never_reaches_maintenance(self):
+        with self.assertRaisesRegex(ValueError, "import_plan_changed"):
+            self.execute_approved(self.reviewed_preview(), expected_plan_digest="c" * 64)
+
+    def test_matches_made_only_by_the_archive_email_must_be_confirmed(self):
+        match = {"slack_id": "UEVIL", "username": "ceo", "email": "ceo@example.test"}
+        with self.assertRaisesRegex(ValueError, "identity_match_unconfirmed"):
+            self.execute_approved(self.reviewed_preview([match]), expected_plan_digest=DIGEST)
+        result, execution = self.execute_approved(
+            self.reviewed_preview([match]), expected_plan_digest=DIGEST, confirm_identity_matches=True)
+        self.assertEqual(result, {"status": "complete"})
+        self.assertEqual(execution.call_args.kwargs, {"plan_digest": DIGEST, "confirm_identity_matches": True})
+
+    def test_the_import_in_the_maintenance_window_is_bound_to_the_reviewed_plan(self):
+        calls = []
+        def import_archive(*arguments, **options):
+            calls.append(options)
+            return {"status": "complete"}
+        with patch.object(maintenance, "CONFIG", self.config), patch.object(maintenance.os, "chown"), \
+             patch.object(maintenance, "_as_user", return_value=nullcontext()), \
+             patch.object(maintenance, "_native_client", return_value=self.root / "pinned-mmctl"), \
+             patch.object(maintenance, "_server", return_value=nullcontext(self.root / "local.socket")), \
+             patch.object(maintenance, "import_archive", import_archive), self.patch_services():
+            maintenance._run(self.archive, "glide-vc", None, None, self.root, self.base, self.account,
+                             False, plan_digest=DIGEST, confirm_identity_matches=True)
+        self.assertEqual((calls[0]["expected_plan_digest"], calls[0]["confirm_identity_matches"]),
+                         (DIGEST, True))
 
     def test_missing_backup_restores_service_and_timer(self):
         with self.patch_services(), \

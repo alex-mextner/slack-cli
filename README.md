@@ -43,13 +43,15 @@ Slack can withhold deleted files, externally hosted files, history outside accou
 
 ## Import into Mattermost
 
-Sign in, preview the plan, and confirm it in the setup window. Existing users are matched through reviewed mappings or exact email identity. Missing authors become disabled historical accounts; existing account passwords, roles, authentication methods and locale are not rewritten.
+Sign in, preview the plan, and confirm it in the setup window. Existing users are matched through reviewed mappings. An exact email match is only a proposal, because anyone who handled an archive can edit the emails in it: the preview lists every author matched to an existing active account only by the archive's email, and nothing is imported until you confirm those matches (the checkbox in the window, or `--confirm-identity-matches`) or name the accounts in an identity map. Missing authors become disabled historical accounts; existing account passwords, roles, authentication methods and locale are not rewritten.
 
 ```sh
 slack-cli login mattermost --server https://chat.glide.vc
 slack-cli import ~/Downloads/slack-all.zip --server https://chat.glide.vc --dry-run
-slack-cli import ~/Downloads/slack-all.zip --server https://chat.glide.vc
+slack-cli import ~/Downloads/slack-all.zip --server https://chat.glide.vc --plan-digest DIGEST_FROM_THE_PREVIEW
 ```
+
+Without `--dry-run` and `--plan-digest` the command prints the preview and imports nothing. The import runs only for the `plan_digest` of a preview you reviewed, and only if the archive and the destination still produce exactly that plan.
 
 Native historical imports require a Mattermost system administrator. A regular user's preview produces an operator handoff command and preserves the local archive. Connecting an ordinary Mattermost account does not grant administrative import privileges.
 
@@ -67,10 +69,10 @@ Danny can export his own conversations and give the archive to the authorized op
 
 ```sh
 sudo /path/to/slack-cli server-import /private/path/slack-personal.zip
-sudo /path/to/slack-cli server-import /private/path/slack-personal.zip --execute
+sudo /path/to/slack-cli server-import /private/path/slack-personal.zip --execute --plan-digest DIGEST_FROM_THE_PREVIEW
 ```
 
-The first command previews without stopping the service. The operator command uses the service’s existing declared owner credential through an ordinary loopback login, validates the administrator identity, and logs that temporary session out when finished. Native mmctl uses the managed local socket; data and image verification use authenticated API routes. Execution validates the source and destination before maintenance, stops the ChatApp service through its managed backup hook, verifies the new database archive and matching filesystem snapshot, and starts an isolated loopback import process. Its private file ceiling is 512 MiB. Notification delivery is disabled in that process. The serving service and its previously active backup timer are restarted in cleanup, including failed imports. The host is never rebooted.
+The first command previews without stopping the service and prints the plan's `plan_digest`. `--execute` requires that digest: it refuses to start unless the plan is the one that was reviewed, and the import inside the maintenance window must produce the same plan again. Authors matched to an existing active account only by the archive's email also need `--confirm-identity-matches`, or an `--identities` row naming the account. The operator command uses the service’s existing declared owner credential through an ordinary loopback login, validates the administrator identity, and logs that temporary session out when finished. Native mmctl uses the managed local socket; data and image verification use authenticated API routes. Execution validates the source and destination before maintenance, stops the ChatApp service through its managed backup hook, verifies the new database archive and matching filesystem snapshot, and starts an isolated loopback import process. Its private file ceiling is 512 MiB. Notification delivery is disabled in that process. The serving service and its previously active backup timer are restarted in cleanup, including failed imports. The host is never rebooted.
 
 The operator stages a private, root-owned read-only copy of the archive before preview. Preview and execution use those same bytes and the same in-memory identity map. The archive is untrusted input, so it is parsed and its images decoded only after the command drops to the dedicated ChatApp service user, in the preview as well as in the execution; root keeps only staging, the service lock and the service actions. A single service lock covers every state directory, so separate commands cannot overlap maintenance. The temporary source copy is removed during cleanup; the server runtime directory needs free space for that copy. Import working files and receipts are written as the dedicated ChatApp service user.
 

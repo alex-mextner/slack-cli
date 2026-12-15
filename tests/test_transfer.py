@@ -112,7 +112,8 @@ class TransferProtocolTests(unittest.TestCase):
                          "bytes":len(self.data)},self.digest,len(self.data),"glide-vc","/tmp/ssh.log")
         remote=str(Path("/private/drop")/self.filename)
         self.assertEqual(receipt["server_command"],"sudo slack-cli server-import "+remote+" --team glide-vc")
-        self.assertEqual(receipt["server_execute_command"],receipt["server_command"]+" --execute")
+        self.assertEqual(receipt["server_execute_command"],
+                         receipt["server_command"]+" --execute --plan-digest DIGEST_FROM_THE_PREVIEW")
         self.assertTrue(receipt["operator_ssh_command"].endswith("'sudo slack-cli server-import "+remote+" --team glide-vc'"))
 
     def test_invalid_host_is_rejected_before_starting_ssh(self):

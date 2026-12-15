@@ -8,7 +8,7 @@ import shlex
 from .archive_input import Archive, inspect_archive
 from .import_bundle import write_bundle, validate_native_posts
 from .import_channels import channel_plans
-from .import_identity import resolve_identities, verify_historical_workspaces
+from .import_identity import resolve_identities, unconfirmed_matches, verify_historical_workspaces
 from .import_target import (
     destination_team,
     bind_channels,
@@ -57,6 +57,19 @@ def _operator_plan(archive, server_url, team):
     }
 
 
+def require_confirmed_identities(plan, confirmed):
+    """Nothing is attributed to an active account on the archive's say-so alone."""
+    waiting = plan["unconfirmed_identity_matches"]
+    require(not waiting or confirmed, "identity_match_unconfirmed", count=len(waiting))
+
+
+def _plan_digest(plan):
+    # The address is how this server was reached, not what the plan changes: the same
+    # plan is reviewed through the public service and executed through the maintenance one.
+    reviewed = {key: value for key, value in plan.items() if key != "server"}
+    return hashlib.sha256(canonical(reviewed).encode()).hexdigest()
+
+
 def _missing_files(source):
     return {
         f["id"]
@@ -78,6 +91,7 @@ class ImportSession:
         self.emoji = prepare_emoji(client, source)
         targets = client.users()
         self.users = resolve_identities(source, targets, identity_map)
+        self.unconfirmed = unconfirmed_matches(self.users)
         self.destination = destination_team(client, team)
         self.channels = channel_plans(source, self.users, team)
         bind_channels(client, source, self.users, self.channels, self.destination)
@@ -149,6 +163,7 @@ class ImportSession:
                 if u["new"]
             ],
             "identity_map": {uid: u["username"] for uid, u in self.users.items()},
+            "unconfirmed_identity_matches": self.unconfirmed,
             "conflicts": self.conflicts[:100],
             "conflict_count": len(self.conflicts),
             "conflict_digest": hashlib.sha256(
@@ -192,7 +207,7 @@ class ImportSession:
                 if c.get("fallback_from_group_dm")
             ],
         }
-        result["plan_digest"] = hashlib.sha256(canonical(result).encode()).hexdigest()
+        result["plan_digest"] = _plan_digest(result)
         return result
 
     def prepare_updates(self, receipt):
@@ -461,6 +476,7 @@ def import_archive(
     mmctl_binary=None,
     allow_missing_attachments=False,
     expected_plan_digest=None,
+    confirm_identity_matches=False,
 ):
     client = Mattermost(server_url, access_token, native_socket=local_socket)
     _notify(progress, "preflight", "Checking Mattermost permissions")
@@ -495,6 +511,7 @@ def import_archive(
             "attachment_unavailable",
             count=receipt["missing_attachments"],
         )
+        require_confirmed_identities(receipt, confirm_identity_matches)
         session.prepare_updates(receipt)
         result = (
             _execute(session, me, run, binding, mmctl_binary, allow_missing_attachments)

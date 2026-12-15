@@ -13,6 +13,7 @@ let polling = false;
 let selectionId = null;
 let statusEpoch = 0;
 let renderedIdentityDigest = null;
+let renderedConfirmDigest = null;
 const stages = {
   starting:"Starting", inventory:"Finding available conversations", members:"Checking members",
   history:"Exporting messages", threads:"Saving thread replies", reactions:"Saving reactions",
@@ -65,6 +66,7 @@ function fields(strict=false) {
     workspace:$("workspace").value.trim(),server_url:$("server-url").value.trim(),
     team:$("team").value.trim(),
     allow_missing_attachments:$("allow-missing").checked,identity_map:null,
+    confirm_identity_matches:$("confirm-identities").checked,
     ssh_host:$("ssh-host").value.trim(),ssh_user:$("ssh-user").value.trim(),
     ssh_port:$("ssh-port").value.trim()?Number($("ssh-port").value):null,ssh_directory:$("ssh-directory").value.trim(),
   };
@@ -177,9 +179,14 @@ function renderSummary(summary) {
   $("summary").replaceChildren(metric(summary.messages,"messages"),metric(summary.conversations,"conversations"),
     metric(summary.downloaded,"files in archive"),metric(summary.replies,"thread replies"));
 }
-function identityRow([id,user]) {
+function identityLabels(result) {
+  const created=new Set((result.new_disabled_accounts||[]).map(item=>item.slack_id));
+  const byEmail=new Set((result.unconfirmed_identity_matches||[]).map(item=>item.slack_id));
+  return id=>created.has(id)?"New disabled account":byEmail.has(id)?"Matched by archive email — confirm":"Existing account";
+}
+function identityRow([id,user], label) {
   const row=document.createElement("tr");
-  for (const value of [id,user]) {
+  for (const value of [id,user,label]) {
     const cell=document.createElement("td");
     cell.textContent=value;row.append(cell);
   }
@@ -188,8 +195,29 @@ function identityRow([id,user]) {
 function renderIdentityReview(result, preview) {
   $("identity-review").hidden=!preview||!!result.requires_operator;
   if (!preview || result.plan_digest===renderedIdentityDigest) return;
-  $("identity-rows").replaceChildren(...Object.entries(result.identity_map||{}).map(identityRow));
+  const label=identityLabels(result);
+  $("identity-rows").replaceChildren(...Object.entries(result.identity_map||{}).map(entry=>identityRow(entry,label(entry[0]))));
   renderedIdentityDigest=result.plan_digest;
+}
+function renderIdentityConfirmation(result, preview) {
+  const waiting=result.unconfirmed_identity_matches||[];
+  const needed=preview&&!result.requires_operator&&waiting.length>0;
+  $("identity-confirm").hidden=!needed;
+  if (!needed) {
+    $("confirm-identities").checked=false;renderedConfirmDigest=null;return false;
+  }
+  if (result.plan_digest!==renderedConfirmDigest) {
+    $("confirm-identities").checked=false;
+    $("identity-confirm-count").textContent="The archive can be edited by anyone who handled the file. "+
+      (waiting.length===1?"This person is":"These "+waiting.length+" people are")+
+      " matched to an existing active account only by the email it records:";
+    $("identity-confirm-list").replaceChildren(...waiting.map(item=>{
+      const row=document.createElement("li");
+      row.textContent=item.slack_id+" → "+item.username+" ("+item.email+")";return row;
+    }));
+    renderedConfirmDigest=result.plan_digest;
+  }
+  return !$("confirm-identities").checked;
 }
 function operatorResult(job) {
   return job.result || job.operator_plan || job.error_details || {};
@@ -250,8 +278,9 @@ function renderPreview(job) {
   const operator=preview&&!!result.requires_operator;
   const conflicts=(result.conflicts||[]).length;
   const missing=result.missing_attachments||0;
+  const unconfirmed=renderIdentityConfirmation(result,preview);
   $("execute-import").hidden=!preview||operator;
-  $("execute-import").disabled=!!conflicts||(missing>0&&!$("allow-missing").checked);
+  $("execute-import").disabled=!!conflicts||(missing>0&&!$("allow-missing").checked)||unconfirmed;
   $("import-review").hidden=!preview||operator;
   renderOperator(job,result);
   renderFallbacks(result,preview);

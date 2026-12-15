@@ -32,6 +32,54 @@ class WizardJobTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["expected_plan_digest"],"reviewed-plan")
         self.assertEqual(self.jobs.snapshot()["job"]["status"],"completed")
 
+    def matched_preview(self):
+        self.jobs.job["result"]={"status":"preview","plan_digest":"reviewed-plan",
+            "unconfirmed_identity_matches":[{"slack_id":"UEVIL","username":"ceo","email":"ceo@example.invalid"}]}
+
+    def start_import(self,values):
+        summary={"messages":2,"conversations":1,"replies":1,"unavailable":0,"downloaded":1}
+        with patch("slack_cli.archive_input.inspect_archive",return_value=summary), patch(
+                "slack_cli.auth.ensure",return_value={"access_token":"synthetic"}), patch(
+                "slack_cli.importer.import_archive",return_value={"status":"complete"}) as run:
+            self.jobs.start("import",values)
+            self.jobs.worker.join(timeout=5)
+        return run
+
+    def test_matches_made_only_by_the_archive_email_must_be_checked_before_import(self):
+        self.matched_preview()
+        for values in ({},{"confirm_identity_matches":False}):
+            with self.subTest(values=values):
+                with self.assertRaisesRegex(ValueError,"matched by the archive"):
+                    self.jobs.start("import",values)
+        with self.assertRaises(ValueError):
+            self.jobs.start("import",{"confirm_identity_matches":"yes"})
+        self.assertEqual(self.jobs.snapshot()["job"]["status"],"preview")
+
+    def test_checked_matches_are_passed_on_for_that_start_only(self):
+        self.matched_preview()
+        run=self.start_import({"confirm_identity_matches":True})
+        self.assertTrue(run.call_args.kwargs["confirm_identity_matches"])
+        self.assertEqual(run.call_args.kwargs["expected_plan_digest"],"reviewed-plan")
+        self.assertNotIn("confirm_identity_matches",self.jobs.parameters)
+        self.assertNotIn("confirm_identity_matches",(self.jobs.root/"last-job.json").read_text())
+        self.matched_preview()
+        with self.assertRaises(ValueError):
+            self.jobs.start("import",{})
+
+    def test_a_preview_without_such_matches_imports_without_the_check(self):
+        run=self.start_import({})
+        self.assertFalse(run.call_args.kwargs["confirm_identity_matches"])
+
+    def test_the_check_has_no_effect_on_a_preview(self):
+        summary={"messages":2,"conversations":1,"replies":1,"unavailable":0,"downloaded":1}
+        self.jobs.parameters["archive"]=str(self.root/"source.zip")
+        with patch("slack_cli.archive_input.inspect_archive",return_value=summary), patch(
+                "slack_cli.auth.ensure",return_value={"access_token":"synthetic"}), patch(
+                "slack_cli.importer.import_archive",return_value={"status":"preview"}) as run:
+            self.jobs.start("prepare",{"confirm_identity_matches":True})
+            self.jobs.worker.join(timeout=5)
+        self.assertFalse(run.call_args.kwargs["confirm_identity_matches"])
+
     def test_changed_destination_requires_new_preview(self):
         with self.assertRaises(ValueError):
             self.jobs.start("import",{"server_url":"https://other.example.invalid"})

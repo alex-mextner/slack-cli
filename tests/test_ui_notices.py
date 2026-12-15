@@ -253,6 +253,43 @@ class WizardNoticeTests(unittest.TestCase):
         self.browser("wait", "--fn", 'document.getElementById("membership-count").textContent.includes("No membership changes")')
         self.assertEqual(self.browser("eval", 'document.getElementById("membership-details").hidden'), "true")
 
+    def test_email_matches_must_be_confirmed_before_the_import_can_start(self):
+        with self.fixture.changed:
+            self.fixture.job_override = {"result": {
+                "plan_digest": "matches",
+                "identity_map": {"UEVIL": "ceo", "UNEW": "slack-unew", "UOWN": "owner"},
+                "new_disabled_accounts": [{"slack_id": "UNEW", "username": "slack-unew",
+                                           "email": "unew@example.test", "kind": "human"}],
+                "unconfirmed_identity_matches": [{"slack_id": "UEVIL", "username": "ceo",
+                                                  "email": "ceo@example.test"}]}}
+        self.browser("wait", "--fn", 'document.getElementById("identity-confirm").hidden===false')
+        self.assertIn("UEVIL \u2192 ceo (ceo@example.test)", self.browser("get", "text", "#identity-confirm-list"))
+        self.assertEqual(self.browser("eval", 'document.getElementById("execute-import").disabled'), "true")
+        self.browser("eval", 'document.getElementById("identity-review").open=true')
+        rows = self.browser("get", "text", "#identity-rows")
+        for label in ("Matched by archive email", "New disabled account", "Existing account"):
+            self.assertIn(label, rows)
+        self.browser("click", "#confirm-identities")
+        self.assertEqual(self.browser("eval", 'document.getElementById("execute-import").disabled'), "false")
+        with self.fixture.changed:
+            before = self.fixture.status_reads
+            self.fixture.changed.wait_for(lambda: self.fixture.status_reads > before + 1, timeout=7)
+        # A background refresh of the same plan must not undo the confirmation.
+        self.assertEqual(self.browser("eval", 'document.getElementById("confirm-identities").checked'), "true")
+        self.browser("click", "#execute-import")
+        with self.fixture.changed:
+            self.assertTrue(self.fixture.changed.wait_for(lambda: self.fixture.started is not None, timeout=5))
+        self.assertEqual((self.fixture.started["kind"], self.fixture.started["confirm_identity_matches"]),
+                         ("import", True))
+        with self.fixture.changed:
+            self.fixture.started = None
+            self.fixture.job_override = {"result": {"plan_digest": "second-plan", "identity_map": {},
+                "unconfirmed_identity_matches": [{"slack_id": "UEVIL", "username": "ceo",
+                                                  "email": "ceo@example.test"}]}}
+        self.browser("wait", "--fn", 'document.getElementById("identity-confirm-count").textContent.includes("This person is")'
+                     ' && document.getElementById("confirm-identities").checked===false')
+        self.assertEqual(self.browser("eval", 'document.getElementById("execute-import").disabled'), "true")
+
     def change_job(self, status, stage):
         with self.fixture.changed:
             before = self.fixture.status_reads

@@ -13,8 +13,8 @@ import subprocess
 import tempfile
 import threading
 import time
-from .importer import import_archive
-from .migration_common import require, private_directory, save_json
+from .importer import import_archive, require_confirmed_identities
+from .migration_common import require, private_directory, reviewed_plan_digest, save_json
 from .mm_api import Mattermost
 from .mmctl import ensure_mmctl
 from .operator_auth import declared_owner, declared_origin, owner_session, borrowed_session
@@ -286,7 +286,8 @@ def _preflight(
 
 
 def _execute_server(
-    archive, team, upstream, client, progress, identity_map, state_dir, allow_missing, target_version
+    archive, team, upstream, client, progress, identity_map, state_dir, allow_missing, target_version,
+    *, plan_digest=None, confirm_identity_matches=False,
 ):
     source = Path(archive)
     require(
@@ -296,7 +297,8 @@ def _execute_server(
     account = pwd.getpwnam("chatapp")
     base = Path(state_dir) if state_dir else STATE / "migration-runs"
     return _run(source, team, progress, identity_map, upstream, base, account,
-                allow_missing, access_token=client.token, target_version=target_version)
+                allow_missing, access_token=client.token, target_version=target_version,
+                plan_digest=plan_digest, confirm_identity_matches=confirm_identity_matches)
 
 
 def _identity_mapping(value):
@@ -309,7 +311,8 @@ def _identity_mapping(value):
 
 
 def _staged_import(staged, team, execute, progress, identity_map, state_dir,
-                   allow_missing, operator_credential, account):
+                   allow_missing, operator_credential, account, *,
+                   expected_plan_digest=None, confirm_identity_matches=False):
     upstream = _runtime()
     session = _operator_session(operator_credential) if operator_credential is not None else _operator_session()
     with session as client:
@@ -322,8 +325,14 @@ def _staged_import(staged, team, execute, progress, identity_map, state_dir,
         require(preview["archive_sha256"] == staged.sha256, "operator_archive_changed")
         if not execute:
             return preview
+        # Execution is bound to the plan the operator reviewed, and the import inside the
+        # maintenance window must still produce that same plan.
+        require(preview["plan_digest"] == expected_plan_digest, "import_plan_changed")
+        require_confirmed_identities(preview, confirm_identity_matches)
         return _execute_server(staged.path, team, upstream, client, progress, identity_map,
-                               state_dir, allow_missing, preview["target_version"])
+                               state_dir, allow_missing, preview["target_version"],
+                               plan_digest=preview["plan_digest"],
+                               confirm_identity_matches=confirm_identity_matches)
 
 
 def server_import(
@@ -335,18 +344,25 @@ def server_import(
     state_dir=None,
     allow_missing_attachments=False,
     operator_credential=None,
+    expected_plan_digest=None,
+    confirm_identity_matches=False,
 ):
     require(
         os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() == 0,
         "server_operator_root_required",
     )
+    require(not execute or expected_plan_digest is not None, "server_import_plan_digest_required")
+    if expected_plan_digest is not None:
+        reviewed_plan_digest(expected_plan_digest)
     with _signal_cleanup(), service_lock() as runtime:
         require(SOCKET.is_socket() and CONFIG.is_file(), "managed_chatapp_required")
         account = pwd.getpwnam("chatapp")
         mapping = _identity_mapping(identity_map)
         with staged_archive(archive, account, runtime) as staged:
             return _staged_import(staged, team, execute, progress, mapping, state_dir,
-                                  allow_missing_attachments, operator_credential, account)
+                                  allow_missing_attachments, operator_credential, account,
+                                  expected_plan_digest=expected_plan_digest,
+                                  confirm_identity_matches=confirm_identity_matches)
 
 
 def _native_client(workspace, account, version, progress):
@@ -366,6 +382,8 @@ def _run(
     allow_missing_attachments,
     access_token=None,
     target_version=None,
+    plan_digest=None,
+    confirm_identity_matches=False,
 ):
     with _as_user(account):
         base = private_directory(base)
@@ -387,6 +405,8 @@ def _run(
                     identity_map=identity_map,
                     state_dir=workspace / "import",
                     allow_missing_attachments=allow_missing_attachments,
+                    expected_plan_digest=plan_digest,
+                    confirm_identity_matches=confirm_identity_matches,
                 )
         require(CONFIG.read_bytes() == original, "declared_config_changed")
         receipt.update(backup=backup, public_config_unchanged=True, local_file_limit=LIMIT)
