@@ -150,5 +150,36 @@ class ArchiveBoundaryTests(unittest.TestCase):
         self.assertTrue(fixture.output.is_file())
 
 
+class EmojiDecoderSurface(unittest.TestCase):
+    """Pillow may only try the three formats Mattermost accepts for an emoji."""
+
+    def picture(self, image_format):
+        mode = 'RGB' if image_format == 'JPEG' else 'RGBA'
+        buffer = io.BytesIO()
+        Image.new(mode, (4, 4), 'red').save(buffer, format=image_format)
+        return buffer.getvalue()
+
+    def test_the_accepted_formats_still_verify(self):
+        for image_format in ('PNG', 'GIF', 'JPEG'):
+            with self.subTest(image_format=image_format):
+                _image(self.picture(image_format))
+
+    def test_the_decoders_of_every_other_format_are_never_run(self):
+        from PIL import BmpImagePlugin, TiffImagePlugin, WebPImagePlugin, features
+        decoders = [('BMP', BmpImagePlugin.BmpImageFile), ('TIFF', TiffImagePlugin.TiffImageFile)]
+        if features.check('webp'):
+            decoders.append(('WEBP', WebPImagePlugin.WebPImageFile))
+        for image_format, decoder in decoders:
+            with self.subTest(image_format=image_format):
+                data = self.picture(image_format)
+                with patch.object(decoder, '_open', side_effect=AssertionError('decoder ran')):
+                    with self.assertRaisesRegex(MigrationError, 'emoji_image_format'):
+                        _image(data)
+
+    def test_bytes_that_are_no_image_at_all_are_a_format_error_too(self):
+        with self.assertRaisesRegex(MigrationError, 'emoji_image_format'):
+            _image(b'not an image at all')
+
+
 if __name__ == '__main__':
     unittest.main()

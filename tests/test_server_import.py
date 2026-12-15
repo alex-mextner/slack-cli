@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from identity_drop import IdentityDrop
+from identity_drop import IsolatedWorker, in_process
 from slack_cli import server_import as maintenance
 DIGEST = "d" * 64
 from slack_cli import mmctl
@@ -95,7 +95,7 @@ class ServerImportFailures(unittest.TestCase):
         replaced = dict(
             SOCKET=SimpleNamespace(is_socket=lambda: True), CONFIG=self.config,
             _runtime=Mock(return_value=self.root),
-            _as_user=drop or IdentityDrop(),
+            isolated=drop or IsolatedWorker(),
             service_lock=Mock(return_value=nullcontext(self.root)),
             staged_archive=Mock(return_value=nullcontext(staged)),
             _operator_session=Mock(return_value=nullcontext(
@@ -110,7 +110,7 @@ class ServerImportFailures(unittest.TestCase):
             yield
 
     def test_preview_runs_with_the_service_identity_and_execution_does_not_nest_it(self):
-        drop, seen = IdentityDrop(), {}
+        drop, seen = IsolatedWorker(), {}
         def import_archive(archive, origin, token, **arguments):
             seen["preview"] = (drop.dropped, arguments["state_dir"])
             return {"conflicts": [], "missing_attachments": 0, "target_version": "12.1.1",
@@ -177,6 +177,7 @@ class ServerImportFailures(unittest.TestCase):
             return {"status": "complete"}
         with patch.object(maintenance, "CONFIG", self.config), patch.object(maintenance.os, "chown"), \
              patch.object(maintenance, "_as_user", return_value=nullcontext()), \
+             patch.object(maintenance, "isolated", in_process), \
              patch.object(maintenance, "_native_client", return_value=self.root / "pinned-mmctl"), \
              patch.object(maintenance, "_server", return_value=nullcontext(self.root / "local.socket")), \
              patch.object(maintenance, "import_archive", import_archive), self.patch_services():
@@ -219,6 +220,7 @@ class ServerImportFailures(unittest.TestCase):
         with self.patch_services(), patch.object(maintenance, "CONFIG", self.config), \
              patch.object(maintenance.os, "chown"), \
              patch.object(maintenance, "_as_user", return_value=nullcontext()), \
+             patch.object(maintenance, "isolated", in_process), \
              patch.object(maintenance, "_native_client", return_value=self.root / "pinned-mmctl"), \
              server, import_call:
             with self.assertRaises(type(error)):
@@ -244,6 +246,7 @@ class ServerImportFailures(unittest.TestCase):
     def run_with_client_choice(self, upstream, installer, import_archive, pinned):
         with self.patch_services(), patch.object(maintenance, "CONFIG", self.config), \
              patch.object(maintenance, "_as_user", return_value=nullcontext()), \
+             patch.object(maintenance, "isolated", in_process), \
              patch.object(maintenance, "_root_owned_read_only", return_value=True), \
              patch.object(maintenance, "ensure_mmctl", installer), self.pin(*pinned), \
              patch.object(maintenance, "_server", return_value=nullcontext(self.root / "local.socket")), \
@@ -420,11 +423,10 @@ class NativeClientDecision(unittest.TestCase):
     def choose(self, version="12.1.1", *, trusted=True, pinned=("installed",), download=None):
         files = {"runtime": self.runtime, "installed": self.installed}
         download = download or Mock(return_value=self.installed)
-        with patch.object(maintenance, "_as_user", return_value=nullcontext()), \
-             patch.object(maintenance, "_root_owned_read_only", return_value=trusted), \
+        with patch.object(maintenance, "_root_owned_read_only", return_value=trusted), \
              patch.object(maintenance, "ensure_mmctl", download), \
              self.pinned(*(files[name] for name in pinned)):
-            chosen = maintenance._native_client(self.workspace, self.account, version, None, self.upstream)
+            chosen = maintenance._native_client(self.workspace, version, None, self.upstream)
         return chosen, download
 
     def test_a_runtime_client_that_is_the_pinned_build_is_used_without_any_download(self):
@@ -470,6 +472,7 @@ class NativeClientDecision(unittest.TestCase):
         with patch.object(maintenance, "_native_client", side_effect=OSError("stop here")) as chosen, \
              patch.object(maintenance, "CONFIG", self.upstream / "config.json"), \
              patch.object(maintenance, "_as_user", return_value=nullcontext()), \
+             patch.object(maintenance, "isolated", in_process), \
              patch.object(maintenance.tempfile, "mkdtemp", return_value=str(self.workspace)):
             (self.upstream / "config.json").write_text("{}")
             with self.assertRaises(OSError):

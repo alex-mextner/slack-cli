@@ -15,6 +15,7 @@ from slack_cli import cli_actions, importer, mm_api, server_import
 from slack_cli.migration_common import MigrationError
 from slack_cli.mm_api import Mattermost
 from slack_cli.run_log import RunLog
+from identity_drop import in_process
 from test_native_retry import NativeClient
 
 
@@ -168,6 +169,7 @@ class FailureReceipt(unittest.TestCase):
             account = SimpleNamespace(pw_uid=os.geteuid(), pw_gid=os.getegid())
             with patch.object(server_import, "CONFIG", config), \
                  patch.object(server_import, "_as_user", return_value=nullcontext()), \
+                 patch.object(server_import, "isolated", in_process), \
                  patch.object(server_import, "_native_client", return_value=root / "mmctl"), \
                  patch.object(server_import, "_import_in_maintenance",
                               side_effect=MigrationError("native_import_failed", job_id="job")), \
@@ -187,6 +189,7 @@ class FailureReceipt(unittest.TestCase):
             timed_out = MigrationError("native_import_timed_out", job_id="job", status="canceled")
             with patch.object(server_import, "CONFIG", config), \
                  patch.object(server_import, "_as_user", return_value=nullcontext()), \
+                 patch.object(server_import, "isolated", in_process), \
                  patch.object(server_import, "_native_client", return_value=root / "mmctl"), \
                  patch.object(server_import, "_import_in_maintenance", side_effect=timed_out), \
                  patch.object(server_import, "_active", return_value=True):

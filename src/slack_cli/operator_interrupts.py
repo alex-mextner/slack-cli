@@ -48,6 +48,11 @@ class _Interrupts:
         finally:
             self.armed = outer and not self.delivered
 
+    def deliver_pending(self):
+        """Stop here if the operator asked to stop between waits, before anything starts."""
+        with self.waiting():
+            pass
+
 
 INTERRUPTS = _Interrupts()
 

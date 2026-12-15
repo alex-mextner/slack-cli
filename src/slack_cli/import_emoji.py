@@ -8,6 +8,9 @@ from .archive_input import object_record, read_json, safe_member
 from .migration_common import MigrationError, require
 
 LIMIT = 512*1024
+# The only formats Pillow is allowed to try: every other decoder (TIFF, BMP, WebP, ...)
+# is attack surface for an archive nobody has vouched for, and would be rejected anyway.
+FORMATS = ('PNG', 'GIF', 'JPEG')
 
 def _image(data):
     from PIL import Image
@@ -16,6 +19,8 @@ def _image(data):
         _verify_image(data, Image)
     except MigrationError:
         raise
+    except Image.UnidentifiedImageError:
+        raise MigrationError('emoji_image_format') from None
     except (Image.DecompressionBombError, Image.DecompressionBombWarning,
             OSError, ValueError, SyntaxError, EOFError):
         raise MigrationError('invalid_emoji_image') from None
@@ -24,10 +29,10 @@ def _image(data):
 def _verify_image(data, image_library):
     with warnings.catch_warnings():
         warnings.simplefilter('error', image_library.DecompressionBombWarning)
-        with image_library.open(io.BytesIO(data)) as picture:
-            require(picture.format in ('PNG', 'GIF', 'JPEG'), 'emoji_image_format')
+        with image_library.open(io.BytesIO(data), formats=FORMATS) as picture:
+            require(picture.format in FORMATS, 'emoji_image_format')
             picture.verify()
-        with image_library.open(io.BytesIO(data)) as picture:
+        with image_library.open(io.BytesIO(data), formats=FORMATS) as picture:
             frames = getattr(picture, 'n_frames', 1)
             require(0 < frames <= 256, 'emoji_frame_limit')
             pixels = 0

@@ -21,6 +21,7 @@ from .mm_api import Mattermost
 from .mmctl import ensure_mmctl
 from .operator_auth import declared_owner, declared_origin, owner_session, borrowed_session
 from .operator_interrupts import INTERRUPTS, routed
+from .operator_isolation import isolated
 from .operator_staging import PREVIEW, service_lock, staged_archive
 
 SERVICE = "chatapp.service"
@@ -140,6 +141,12 @@ def _maintenance(progress):
 
 @contextmanager
 def _as_user(account):
+    """Make what is created inside belong to the service account.
+
+    Not a security boundary: only the effective IDs change, so root can be taken back.
+    Nothing parsed from the archive, and nothing downloaded, runs inside it; that is
+    operator_isolation.isolated, which gives up root for good.
+    """
     require(threading.active_count() == 1, "server_import_requires_dedicated_process")
     groups, uid, gid = os.getgroups(), os.geteuid(), os.getegid()
     try:
@@ -335,11 +342,12 @@ def _staged_import(staged, team, execute, progress, identity_map, state_dir,
     session = _operator_session(operator_credential, progress)
     with session as client:
         # The staged archive is untrusted. Parsing it (ZIP, JSON, image decoders) is the
-        # exposed surface, so the preview drops to the service account exactly as the
-        # real import does; root keeps only staging, the lock and the service actions.
-        with _as_user(account), INTERRUPTS.waiting():
-            preview = _preflight(staged.path, team, upstream, client, progress, identity_map,
-                                 staged.directory / PREVIEW, execute, allow_missing)
+        # exposed surface, so the preview runs in a worker that has given up root for good,
+        # exactly like the real import; root keeps only staging, the lock, the service
+        # actions and what it reads back from the worker as plain JSON.
+        preview = isolated(account, lambda report: _preflight(
+            staged.path, team, upstream, client, report, identity_map,
+            staged.directory / PREVIEW, execute, allow_missing), progress)
         require(preview["archive_sha256"] == staged.sha256, "operator_archive_changed")
         if not execute:
             return preview
@@ -422,19 +430,18 @@ def _require_verifiable(client, version):
                              reason=error.details.get("reason")) from error
 
 
-def _native_client(workspace, account, version, progress, upstream=None):
+def _native_client(workspace, version, progress, upstream=None):
     """Settle the one mmctl the whole import uses, before any downtime.
 
-    The runtime's own client is taken only when it is the pinned official build, otherwise
-    the pinned client is installed. The compatibility proof inside the maintenance window
-    accepts exactly those builds, so a client it would refuse is refused here, with an error
-    that says so, while ChatApp is still running.
+    Runs in the unprivileged worker. The runtime's own client is taken only when it is the
+    pinned official build, otherwise the pinned client is installed. The compatibility proof
+    inside the maintenance window accepts exactly those builds, so a client it would refuse
+    is refused here, with an error that says so, while ChatApp is still running.
     """
-    with _as_user(account), INTERRUPTS.waiting():
-        client = None if upstream is None else _bundled_mmctl(upstream, version)
-        if client is None:
-            client = _installed_client(version, workspace / "native-client", progress)
-        _require_verifiable(client, version)
+    client = None if upstream is None else _bundled_mmctl(upstream, version)
+    if client is None:
+        client = _installed_client(version, workspace / "native-client", progress)
+    _require_verifiable(client, version)
     return client
 
 
@@ -443,22 +450,21 @@ def _import_in_maintenance(source, team, progress, identity_map, upstream, works
                            confirm_identity_matches, original):
     with _maintenance(progress) as backup:
         with _server(upstream, json.loads(original), workspace, account) as local_socket:
-            with _as_user(account), INTERRUPTS.waiting():
-                receipt = import_archive(
-                    source,
-                    "http://127.0.0.1:18074",
-                    access_token,
-                    team=team,
-                    local_socket=local_socket,
-                    mmctl_binary=native_client,
-                    execute=True,
-                    progress=progress,
-                    identity_map=identity_map,
-                    state_dir=workspace / "import",
-                    allow_missing_attachments=allow_missing_attachments,
-                    expected_plan_digest=plan_digest,
-                    confirm_identity_matches=confirm_identity_matches,
-                )
+            receipt = isolated(account, lambda report: import_archive(
+                source,
+                "http://127.0.0.1:18074",
+                access_token,
+                team=team,
+                local_socket=local_socket,
+                mmctl_binary=native_client,
+                execute=True,
+                progress=report,
+                identity_map=identity_map,
+                state_dir=workspace / "import",
+                allow_missing_attachments=allow_missing_attachments,
+                expected_plan_digest=plan_digest,
+                confirm_identity_matches=confirm_identity_matches,
+            ), progress)
         require(CONFIG.read_bytes() == original, "declared_config_changed")
         receipt.update(backup=backup, public_config_unchanged=True, local_file_limit=LIMIT)
     return receipt
@@ -496,7 +502,8 @@ def _run(
         base = private_directory(base)
         workspace = Path(tempfile.mkdtemp(prefix="run-", dir=base))
     original = CONFIG.read_bytes()
-    native_client = _native_client(workspace, account, target_version, progress, upstream)
+    native_client = Path(isolated(
+        account, lambda report: _native_client(workspace, target_version, report, upstream), progress))
     try:
         receipt = _import_in_maintenance(
             source, team, progress, identity_map, upstream, workspace, account, native_client,

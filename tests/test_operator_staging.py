@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from identity_drop import IdentityDrop
+from identity_drop import IsolatedWorker, in_process
 from slack_cli import server_import
 from slack_cli.migration_common import MigrationError
 
@@ -109,7 +109,7 @@ class OperatorStagingTests(unittest.TestCase):
         config = self.root / "config.json"
         config.write_text("{}")
         client = SimpleNamespace(origin="https://synthetic.invalid", token="synthetic-token")
-        drop = IdentityDrop()
+        drop = IsolatedWorker()
         def preview(archive, team, upstream, api, progress, mapping, state, execute, missing):
             self.assertTrue(drop.dropped)
             self.assertEqual(Path(archive).read_bytes(), original)
@@ -131,7 +131,7 @@ class OperatorStagingTests(unittest.TestCase):
              patch.object(server_import, "CONFIG", config), \
              patch.object(server_import.pwd, "getpwnam", return_value=self.account), \
              patch.object(server_import, "_runtime", return_value=self.root), \
-             patch.object(server_import, "_as_user", drop), \
+             patch.object(server_import, "isolated", drop), \
              patch.object(server_import, "_operator_session", return_value=nullcontext(client)), \
              patch.object(server_import, "_preflight", side_effect=preview), \
              patch.object(server_import, "_execute_server", side_effect=execute):
@@ -153,7 +153,7 @@ class OperatorStagingTests(unittest.TestCase):
         client = SimpleNamespace(origin="https://synthetic.invalid", token="synthetic")
         with patch.object(server_import, "_runtime", return_value=self.root), \
              patch.object(server_import, "_operator_session", return_value=nullcontext(client)), \
-             patch.object(server_import, "_as_user", IdentityDrop()), \
+             patch.object(server_import, "isolated", IsolatedWorker()), \
              patch.object(server_import, "_preflight", return_value={"archive_sha256":"2" * 64}), \
              patch.object(server_import, "_execute_server") as execute:
             with self.assertRaisesRegex(MigrationError, "operator_archive_changed"):
@@ -189,6 +189,7 @@ class ServiceFileIdentityTests(unittest.TestCase):
         with patch.object(server_import, "CONFIG", self.config), \
              patch.object(server_import, "_as_user", self.as_service), \
              patch.object(server_import, "_native_client", return_value=self.root / "mmctl"), \
+             patch.object(server_import, "isolated", in_process), \
              patch.object(server_import, "_maintenance", return_value=nullcontext({})), \
              patch.object(server_import, "_server", return_value=nullcontext(self.root / "local.socket")), \
              patch.object(server_import, "import_archive", return_value={"status": "complete"}), \
