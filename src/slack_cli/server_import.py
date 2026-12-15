@@ -466,10 +466,13 @@ def _import_in_maintenance(source, team, progress, identity_map, upstream, works
 
 def _failure_receipt(workspace, account, error):
     """Say what state a run that did not finish left behind; never mask its own error."""
+    details = getattr(error, "details", {})
+    job = {"job_id": details["job_id"], "job_state": details.get("status")} if "job_id" in details else {}
     with contextlib.suppress(Exception), _as_user(account):
         save_json(workspace / "operator-receipt.json", {
             "status": "failed",
             "error_code": getattr(error, "code", error.__class__.__name__),
+            **job,
             "service_restored": _active(SERVICE),
             "workspace": str(workspace),
         })

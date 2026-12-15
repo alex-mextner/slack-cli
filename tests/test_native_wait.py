@@ -56,8 +56,8 @@ class WaitDeadline(unittest.TestCase):
 
 
 class OwnedJob(unittest.TestCase):
-    def client(self, failure):
-        client = Mock()
+    def client(self, failure, native_socket=None):
+        client = Mock(native_socket=native_socket)
         client.wait_job.side_effect = failure
         return client
 
@@ -72,6 +72,41 @@ class OwnedJob(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             importer.wait_owned_job(client, "job")
         client.cancel_job.assert_called_once_with("job")
+
+    def test_a_wait_that_ran_out_on_the_maintenance_server_cancels_the_job_before_it_goes(self):
+        client = self.client(MigrationError("native_import_pending", job_id="job"),
+                             Path("/run/maintenance.socket"))
+        with self.assertRaises(MigrationError) as caught:
+            importer.wait_owned_job(client, "job")
+        self.assertEqual((caught.exception.code, caught.exception.details),
+                         ("native_import_timed_out", {"job_id": "job", "status": "canceled"}))
+        client.cancel_job.assert_called_once_with("job")
+
+    def test_a_maintenance_job_that_cannot_be_cancelled_is_reported_as_still_running(self):
+        client = self.client(MigrationError("native_import_pending", job_id="job"),
+                             Path("/run/maintenance.socket"))
+        client.cancel_job.side_effect = MigrationError("native_import_cancel_pending", job_id="job")
+        with self.assertRaisesRegex(MigrationError, "native_import_cancel_failed"):
+            importer.wait_owned_job(client, "job")
+
+    def test_a_timed_out_maintenance_job_leaves_no_pending_receipt_to_wait_for(self):
+        class Maintenance(NativeClient):
+            native_socket = Path("/run/maintenance.socket")
+        with tempfile.TemporaryDirectory() as temporary:
+            run = Path(temporary) / "run"
+            run.mkdir()
+            path = Path(temporary) / "native.zip"
+            path.write_bytes(b"synthetic native archive")
+            bundle = {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            client = Maintenance("pending")
+            client.wait_job = Mock(side_effect=MigrationError("native_import_pending", job_id="fresh-job"))
+            client.cancel_job = Mock()
+            native = Mock()
+            native.process.return_value = {"id": "fresh-job", "status": "pending"}
+            with self.assertRaisesRegex(MigrationError, "native_import_timed_out"):
+                importer._native_job(client, native, bundle, run, None, {"operator_id": "o"}, Mock())
+            self.assertFalse((run / "pending.json").exists())
+        client.cancel_job.assert_called_once_with("fresh-job")
 
 
 class PendingReceipt(unittest.TestCase):
@@ -142,6 +177,24 @@ class FailureReceipt(unittest.TestCase):
             receipt = json.loads(next((root / "runs").glob("run-*/operator-receipt.json")).read_text())
         self.assertEqual((receipt["status"], receipt["error_code"], receipt["service_restored"]),
                          ("failed", "native_import_failed", True))
+
+    def test_a_job_the_maintenance_server_could_not_outlive_is_named_in_the_receipt(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = root / "config.json"
+            config.write_text("{}")
+            account = SimpleNamespace(pw_uid=os.geteuid(), pw_gid=os.getegid())
+            timed_out = MigrationError("native_import_timed_out", job_id="job", status="canceled")
+            with patch.object(server_import, "CONFIG", config), \
+                 patch.object(server_import, "_as_user", return_value=nullcontext()), \
+                 patch.object(server_import, "_native_client", return_value=root / "mmctl"), \
+                 patch.object(server_import, "_import_in_maintenance", side_effect=timed_out), \
+                 patch.object(server_import, "_active", return_value=True):
+                with self.assertRaisesRegex(MigrationError, "native_import_timed_out"):
+                    server_import._run(root / "a.zip", "glide-vc", None, None, root, root / "runs", account, False)
+            receipt = json.loads(next((root / "runs").glob("run-*/operator-receipt.json")).read_text())
+        self.assertEqual((receipt["error_code"], receipt["job_id"], receipt["job_state"], receipt["service_restored"]),
+                         ("native_import_timed_out", "job", "canceled", True))
 
 
 if __name__ == "__main__":

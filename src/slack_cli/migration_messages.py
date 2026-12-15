@@ -58,6 +58,7 @@ FRIENDLY = {
     # Mattermost
     "native_import_failed": "The Mattermost import job did not succeed, so nothing is marked complete. Check the job in Mattermost and the report saved with the import receipt, then run the import again; messages already imported are recognised and skipped.",
     "native_import_pending": "The Mattermost import job is still running on the server and was not cancelled. When it finishes, run the same import again: messages already imported are recognised, and the import is verified and completed.",
+    "native_import_timed_out": "The import did not finish within the private import server's wait limit. Its Mattermost job was cancelled and acknowledged so that server could shut down cleanly; ChatApp has been restored and nothing is left running. Messages imported so far are kept: run the same import again to continue, and it will recognise them.",
     "native_import_cancel_failed": "The import was interrupted and its Mattermost job could not be cancelled. The details name the job; check or cancel it in Mattermost before running the import again.",
     "native_import_incomplete": "After the import some messages are still missing in Mattermost. Run the import again to retry them.",
     "mmctl_command_failed": "Mattermost's native import tool rejected the request. The details name the report folder with its exact message.",

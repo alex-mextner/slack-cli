@@ -434,19 +434,31 @@ def _still_running(error):
     return isinstance(error, MigrationError) and error.code == "native_import_pending"
 
 
+def _cancel_owned(client, job_id, original):
+    try:
+        client.cancel_job(job_id)
+    except BaseException as cancellation:
+        raise MigrationError(
+            "native_import_cancel_failed",
+            job_id=job_id,
+            error=type(cancellation).__name__,
+        ) from original
+
+
 def wait_owned_job(client, job_id, progress=None):
     try:
         return client.wait_job(job_id, progress)
     except BaseException as original:
-        if _still_running(original):
-            raise
-        try:
-            client.cancel_job(job_id)
-        except BaseException as cancellation:
+        ran_out = _still_running(original)
+        if ran_out and not getattr(client, "native_socket", None):
+            raise  # the public service keeps the job; a later run finds it again
+        # An interrupt or a failure, or a wait that ran out on the isolated maintenance
+        # server: that server is torn down as soon as this returns and would take a job
+        # that is still running with it, so the job is cancelled and acknowledged first.
+        _cancel_owned(client, job_id, original)
+        if ran_out:
             raise MigrationError(
-                "native_import_cancel_failed",
-                job_id=job_id,
-                error=type(cancellation).__name__,
+                "native_import_timed_out", job_id=job_id, status="canceled"
             ) from original
         raise
 
