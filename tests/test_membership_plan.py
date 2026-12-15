@@ -109,7 +109,7 @@ class MembershipPlanTests(unittest.TestCase):
             apply_memberships(self.client, self.channels, self.users, self.team, plan)
         self.assertEqual(self.client.writes, [])
 
-    def test_account_auth_profile_and_preferences_are_verified(self):
+    def test_account_authentication_and_profile_fields_are_verified(self):
         before = protected_accounts(self.client.users(), self.users)
         self.client.profiles[0]["update_at"] = 123
         self.assertEqual(verify_accounts(self.client, before), 2)
@@ -119,6 +119,14 @@ class MembershipPlanTests(unittest.TestCase):
             with self.assertRaisesRegex(MigrationError, "existing_account_changed"):
                 verify_accounts(self.client, before)
             self.client.profiles = original
+
+    def test_settings_people_change_through_ordinary_use_do_not_fail_a_finished_import(self):
+        before = protected_accounts(self.client.users(), self.users)
+        self.client.profiles[0].update(
+            notify_props={"desktop": "none"}, timezone={"automaticTimezone": "UTC"},
+            mfa_active=True, props={"customStatus": "{}"})
+        self.assertEqual(verify_accounts(self.client, before), 2)
+        self.assertEqual(protected_accounts(self.client.users(), self.users), before)
 
 
 if __name__ == "__main__":
