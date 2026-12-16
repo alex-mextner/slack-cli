@@ -622,6 +622,7 @@ def _finish(session, receipt, result, run):
         receipt["missing_attachments"]
         or receipt["conflicts"]
         or receipt.get("deferred_updates")
+        or receipt.get("truncated_messages")
         or session.source.export_state != "complete"
     )
     receipt.update(

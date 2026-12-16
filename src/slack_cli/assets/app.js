@@ -404,11 +404,18 @@ function renderJobDetails(job) {
   $("receipt").textContent=receipt?JSON.stringify(receipt,null,2):"";
   $("events").replaceChildren(...(job.events||[]).slice(-15).map(eventRow));
 }
+function cutMessagesText(cut) {
+  if (!cut) return "";
+  const number=value=>Number(value).toLocaleString("en-US");
+  return " "+number(cut.count)+(cut.count===1?" message was":" messages were")+" cut to fit the post limit of "+
+    number(cut.post_limit)+" characters ("+number(cut.omitted_characters)+" characters omitted).";
+}
 function completedProgress(job) {
   const exported=job.stage==="exported" || job.kind==="export";
   const label=exported?"Archive ready":"Import complete";
   if (job.status==="completed_with_exceptions") {
-    return [label+" with exceptions","Review the exceptions and unavailable data in the report below."];
+    return [label+" with exceptions","Review the exceptions and unavailable data in the report below."+
+      cutMessagesText(job.result?.truncated_messages)];
   }
   return [label,exported?"Export complete. You can send the archive to an operator or import it into Mattermost.":
     "Migration complete. The final report is below."];

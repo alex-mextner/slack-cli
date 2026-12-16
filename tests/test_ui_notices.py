@@ -344,6 +344,15 @@ class WizardNoticeTests(unittest.TestCase):
                      ' && document.getElementById("confirm-adoption").checked===false')
         self.assertEqual(self.browser("eval", 'document.getElementById("execute-import").disabled'), "true")
 
+    def test_a_finished_import_that_cut_messages_names_how_many_and_how_much(self):
+        cut = {"count": 2, "post_limit": 16383, "omitted_characters": 24500, "messages": []}
+        self.change_job("completed_with_exceptions", "imported", result={"status": "complete_with_exceptions", "truncated_messages": cut})
+        self.assertEqual(self.browser("get", "text", "#progress-label"), "Import complete with exceptions")
+        detail = self.browser("get", "text", "#progress-detail")
+        self.assertIn("2 messages were cut to fit the post limit of 16,383 characters (24,500 characters omitted).", detail)
+        self.change_job("completed_with_exceptions", "imported", result={"status": "complete_with_exceptions"})
+        self.assertNotIn("cut to fit", self.browser("get", "text", "#progress-detail"))
+
     def test_a_failed_preview_after_a_finished_export_says_the_archive_is_ready(self):
         self.change_job("error", "exported", archive_ready=True, error="Connect Mattermost again",
                         archive="/tmp/source.zip")
