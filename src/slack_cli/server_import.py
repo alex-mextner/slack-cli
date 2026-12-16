@@ -177,6 +177,12 @@ def _local_config(source, workspace):
     value.setdefault("EmailSettings", {}).update(
         SendEmailNotifications=False, SendPushNotifications=False
     )
+    # The server edits historical posts (apply_updates) and imports against the production database
+    # and files. A plugin that relays or reacts to post events would send those rewritten posts on
+    # to outside systems, and Mattermost enables plugins unless told otherwise.
+    value.setdefault("PluginSettings", {}).update(
+        Enable=False, AutomaticPrepackagedPlugins=False
+    )
     value.setdefault("LogSettings", {}).update(
         EnableFile=False,
         EnableConsole=True,
