@@ -16,6 +16,20 @@ class OwnerMissingFromGroup(FixtureAPI):
         return super().call(method, **params)
 
 
+class InterruptedGroup(FixtureAPI):
+    """The export stops in the group conversation's history, after its members were saved as done."""
+
+    def history_page(self, params):
+        if params["channel"] == "DGROUP01" and self.fail_next_history:
+            self.fail_next_history = False
+            raise RuntimeError("simulated interruption")
+        return super().history_page(params)
+
+    def __init__(self):
+        super().__init__()
+        self.fail_next_history = True
+
+
 class GroupMembershipResume(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -35,9 +49,14 @@ class GroupMembershipResume(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_a_group_that_contains_the_owner_resumes_normally(self):
-        self.api = FixtureAPI()
+        self.api = InterruptedGroup()
+        with self.assertRaisesRegex(RuntimeError, "simulated interruption"):
+            self.export()
         self.export()
         self.assertTrue(self.output.exists())
+        asked = [params for method, params in self.api.calls
+                 if method == "conversations.members" and params["channel"] == "DGROUP01"]
+        self.assertEqual(len(asked), 1)
 
 
 if __name__ == "__main__":
