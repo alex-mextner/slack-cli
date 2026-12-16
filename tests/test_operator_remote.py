@@ -1,4 +1,5 @@
 """Remote operator invocation forwards only a bounded private stdin packet."""
+import contextlib
 import io
 import json
 import sys
@@ -103,6 +104,24 @@ class OperatorPipeExchangeTests(unittest.TestCase):
                       events.append, TOKEN, 5)
         self.assertEqual(failure.exception.details["exit_code"], 7)
         self.assertNotIn(TOKEN, str(failure.exception) + json.dumps(events))
+
+    def test_the_sentence_that_names_the_channels_of_a_remote_stop_reaches_the_console(self):
+        import os
+        from slack_cli.operator_credentials import encode_credential
+        from slack_cli.operator_remote import _exchange
+        from slack_cli.run_log import RunLog
+        stop = MigrationError("channel_adoption_unconfirmed", channel_ids=["a" * 26], count=1, unvouched_channels=[
+            {"channel_id": "a" * 26, "name": "launch", "reason": "no recorded creator, holds no post of this archive"}])
+        # What the remote prints when it stops, within a moment: its safe details, its verdict, its finish line.
+        script = ("import sys; sys.stdin.read(); print('{\"count\": 1}', file=sys.stderr); "
+                  "print('slack-cli: ' + sys.argv[1], file=sys.stderr); print('[slack-cli] finished (1)', file=sys.stderr); sys.exit(1)")
+        shown = io.StringIO()
+        with contextlib.redirect_stderr(shown), RunLog("server-import") as log:
+            self.addCleanup(os.unlink, log.path)
+            with self.assertRaisesRegex(MigrationError, "operator_remote_failed"):
+                _exchange([sys.executable, "-c", script, str(stop)], encode_credential(PROFILE), log.progress, TOKEN, 5)
+        self.assertIn("slack-cli: " + str(stop), shown.getvalue())
+        self.assertIn("#launch (" + "a" * 26 + "): no recorded creator", Path(log.path).read_text())
 
     def test_unverified_profile_never_reaches_ssh(self):
         from slack_cli import operator_remote

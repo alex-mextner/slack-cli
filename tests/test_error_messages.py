@@ -38,6 +38,11 @@ class FriendlyErrorTests(unittest.TestCase):
                 self.assertIn(code, FRIENDLY)
                 self.assertNotIn(GENERIC, message)
 
+    def test_the_channels_a_stop_names_are_among_the_details_people_see(self):
+        rows = [{"channel_id": "a" * 26, "name": "launch", "reason": "archived, no recorded creator, holds no post of this archive"}]
+        error = MigrationError("channel_adoption_unconfirmed", channel_ids=["a" * 26], count=1, unvouched_channels=rows)
+        self.assertEqual(safe_error_details(error)["unvouched_channels"], rows)
+
     def test_any_other_code_still_ends_with_a_next_step(self):
         message = str(MigrationError("some_future_code"))
         self.assertEqual(message, "some_future_code: " + GENERIC)

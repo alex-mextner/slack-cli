@@ -74,7 +74,10 @@ def remote_command(archive, *, host, user="", port=None, team="glide-vc", execut
 def _progress(progress, raw, token):
     text = raw.decode("utf-8", errors="replace").replace(token, "[redacted]")
     if progress and text.strip():
-        progress({"stage": "server_import", "message": safe_text(text.strip())})
+        event = {"stage": "server_import", "message": safe_text(text.strip())}
+        if text.startswith("slack-cli: "):
+            event["status"] = "warning"  # the remote's verdict is shown at once and kept in the journal, never throttled away
+        progress(event)
 
 
 def _diagnostic(buffer, chunk, progress, token):
