@@ -99,10 +99,21 @@ def inventory(api, state, scope, progress):
                 receive, progress, "inventory")
 
 
+def require_owner_in_group(conversation, owner):
+    """A group conversation must contain the person who authorized the export.
+
+    The membership job is saved as done before this is known, so a resumed run, which skips
+    a finished job, has to make the check again from the saved members.
+    """
+    if conversation["type"] == "Group Direct Message" and owner not in conversation["members"]:
+        raise RuntimeError("authorized owner is not in the returned group DM membership")
+
+
 def members(api, state, conversation, owner, progress):
     cid = conversation["id"]
     job = "members:" + cid
     if state.job(job).get("done"):
+        require_owner_in_group(conversation, owner)
         return
     if conversation["type"] == "Direct Message":
         peer = conversation["user_id"]
@@ -129,8 +140,7 @@ def members(api, state, conversation, owner, progress):
             state.issue("members_unavailable", cid, reason=error.code)
             state.conversation(conversation)
             state.save_job(job, {"done": True})
-    if conversation["type"] == "Group Direct Message" and owner not in conversation["members"]:
-        raise RuntimeError("authorized owner is not in the returned group DM membership")
+    require_owner_in_group(conversation, owner)
 
 
 def save_members(state, conversation):
