@@ -21,7 +21,7 @@ class RunDirectory(unittest.TestCase):
             config.write_text("{}")
             account = SimpleNamespace(pw_uid=os.geteuid(), pw_gid=os.getegid())
 
-            def window(source, team, progress, identity_map, upstream, workspace, *rest, **options):
+            def window(source, team, progress, identity_map, upstream, workspace, *rest):
                 (workspace / "native-client/12.1.1/linux").mkdir(parents=True)
                 (workspace / "native-client/12.1.1/linux/mmctl").write_bytes(b"client")
                 run = workspace / "import/abc"

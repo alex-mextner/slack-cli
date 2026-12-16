@@ -15,8 +15,6 @@ let statusEpoch = 0;
 let renderedIdentityDigest = null;
 let renderedConfirmDigest = null;
 let renderedPrivateDigest = null;
-let renderedAdoptionDigest = null;
-let renderedAdoptionIds = [];
 const stages = {
   starting:"Starting", inventory:"Finding available conversations", members:"Checking members",
   history:"Exporting messages", threads:"Saving thread replies", reactions:"Saving reactions",
@@ -76,7 +74,6 @@ function fields(strict=false) {
     team:$("team").value.trim(),
     allow_missing_attachments:$("allow-missing").checked,identity_map:null,
     confirm_identity_matches:$("confirm-identities").checked,confirm_private_additions:$("confirm-private").checked,
-    confirm_channel_adoption:$("confirm-adoption").checked?renderedAdoptionIds:[],
     ssh_host:$("ssh-host").value.trim(),ssh_user:$("ssh-user").value.trim(),
     ssh_port:$("ssh-port").value.trim()?Number($("ssh-port").value):null,ssh_directory:$("ssh-directory").value.trim(),
   };
@@ -251,33 +248,6 @@ function renderPrivateConfirmation(result, preview) {
   }
   return !$("confirm-private").checked;
 }
-function adoptionRow(item) {
-  const row=document.createElement("li");
-  const made=item.create_at?new Date(item.create_at).toLocaleString("en-US"):"at an unknown time";
-  const who=item.creator_id?"created by account "+item.creator_id:"no recorded creator";
-  row.textContent="#"+item.channel_name+" ("+item.kind+", "+item.target_channel_id+"): "+who+", made "+made+", holds "+
-    item.post_count+(item.post_count===1?" post":" posts")+" — "+item.reason;
-  return row;
-}
-function renderAdoptionConfirmation(result, preview) {
-  const waiting=result.adoption_candidates||[];
-  const needed=preview&&!result.requires_operator&&waiting.length>0;
-  $("adoption-confirm").hidden=!needed;
-  if (!needed) {
-    $("confirm-adoption").checked=false;renderedAdoptionDigest=null;renderedAdoptionIds=[];return false;
-  }
-  if (result.plan_digest!==renderedAdoptionDigest) {
-    $("confirm-adoption").checked=false;
-    const one=waiting.length===1;
-    $("adoption-confirm-count").textContent="The import would use "+(one?"an existing channel":waiting.length+" existing channels")+
-      " that carry this archive's marker, but nothing shows this archive made "+(one?"it":"them")+
-      ". An interrupted import of it leaves exactly this, and a channel someone else made can look the same:";
-    $("adoption-confirm-list").replaceChildren(...waiting.map(adoptionRow));
-    renderedAdoptionIds=waiting.map(item=>item.target_channel_id);
-    renderedAdoptionDigest=result.plan_digest;
-  }
-  return !$("confirm-adoption").checked;
-}
 function operatorResult(job) {
   return job.result || job.operator_plan || job.error_details || {};
 }
@@ -348,9 +318,8 @@ function renderPreview(job) {
   const missing=result.missing_attachments||0;
   const unconfirmed=renderIdentityConfirmation(result,preview);
   const unreviewed=renderPrivateConfirmation(result,preview);
-  const unadopted=renderAdoptionConfirmation(result,preview);
   $("execute-import").hidden=!preview||operator;
-  $("execute-import").disabled=!!conflicts||(missing>0&&!$("allow-missing").checked)||unconfirmed||unreviewed||unadopted;
+  $("execute-import").disabled=!!conflicts||(missing>0&&!$("allow-missing").checked)||unconfirmed||unreviewed;
   $("import-review").hidden=!preview||operator;
   renderOperator(job,result);
   renderFallbacks(result,preview);

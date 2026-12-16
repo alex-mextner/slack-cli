@@ -314,36 +314,6 @@ class WizardNoticeTests(unittest.TestCase):
         self.assertEqual((self.fixture.started["kind"], self.fixture.started["confirm_private_additions"],
                           self.fixture.started["confirm_identity_matches"]), ("import", True, False))
 
-    def test_existing_channels_must_be_confirmed_before_the_import_can_start(self):
-        listed = [{"target_channel_id": "c" * 26, "channel_name": "launch", "team": "glide-vc", "kind": "public",
-                   "source_id": "CPUB001", "creator_id": "", "create_at": 1700000000123, "post_count": 0,
-                   "reason": "it has no recorded creator (an import made it) and holds no post of this archive"},
-                  {"target_channel_id": "d" * 26, "channel_name": "ops", "team": "glide-vc", "kind": "private",
-                   "source_id": "CPRIV02", "creator_id": "m" * 26, "create_at": 1700000001123, "post_count": 3,
-                   "reason": "it was created by another account and holds no post of this archive"}]
-        with self.fixture.changed:
-            self.fixture.job_override = {"result": {"plan_digest": "adopt", "identity_map": {}, "adoption_candidates": listed}}
-        self.browser("wait", "--fn", 'document.getElementById("adoption-confirm").hidden===false')
-        text = self.browser("get", "text", "#adoption-confirm-list")
-        self.assertIn("#launch (public, " + "c" * 26 + "): no recorded creator", text)
-        self.assertIn("#ops (private, " + "d" * 26 + "): created by account " + "m" * 26, text)
-        self.assertIn("holds 3 posts", text)
-        self.assertIn("2 existing channels", self.browser("get", "text", "#adoption-confirm-count"))
-        self.assertEqual(self.browser("eval", 'document.getElementById("execute-import").disabled'), "true")
-        self.browser("click", "#confirm-adoption")
-        self.assertEqual(self.browser("eval", 'document.getElementById("execute-import").disabled'), "false")
-        self.browser("click", "#execute-import")
-        with self.fixture.changed:
-            self.assertTrue(self.fixture.changed.wait_for(lambda: self.fixture.started is not None, timeout=5))
-        self.assertEqual((self.fixture.started["kind"], self.fixture.started["confirm_channel_adoption"]),
-                         ("import", ["c" * 26, "d" * 26]))
-        with self.fixture.changed:
-            self.fixture.started = None
-            self.fixture.job_override = {"result": {"plan_digest": "adopt-again", "identity_map": {}, "adoption_candidates": listed[:1]}}
-        self.browser("wait", "--fn", 'document.getElementById("adoption-confirm-count").textContent.includes("an existing channel")'
-                     ' && document.getElementById("confirm-adoption").checked===false')
-        self.assertEqual(self.browser("eval", 'document.getElementById("execute-import").disabled'), "true")
-
     def test_a_finished_import_that_cut_messages_names_how_many_and_how_much(self):
         cut = {"count": 2, "post_limit": 16383, "omitted_characters": 24500, "messages": []}
         self.change_job("completed_with_exceptions", "imported", result={"status": "complete_with_exceptions", "truncated_messages": cut})

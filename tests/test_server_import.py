@@ -114,7 +114,7 @@ class ServerImportFailures(unittest.TestCase):
         def import_archive(archive, origin, token, **arguments):
             seen["preview"] = (drop.dropped, arguments["state_dir"])
             return {"conflicts": [], "missing_attachments": 0, "target_version": "12.1.1",
-                    "plan_digest": DIGEST, "unconfirmed_identity_matches": [], "private_channel_additions": [], "adoption_candidates": [],
+                    "plan_digest": DIGEST, "unconfirmed_identity_matches": [], "private_channel_additions": [],
                     "archive_sha256": hashlib.sha256(self.archive.read_bytes()).hexdigest()}
         def execute_server(*arguments, **options):
             seen["execution"] = drop.dropped
@@ -125,10 +125,10 @@ class ServerImportFailures(unittest.TestCase):
         self.assertEqual(seen, {"preview": (True, self.root / "preview"), "execution": False})
         self.assertEqual(drop.accounts, [self.account])
 
-    def reviewed_preview(self, matches=(), additions=(), candidates=()):
+    def reviewed_preview(self, matches=(), additions=()):
         return {"conflicts": [], "missing_attachments": 0, "target_version": "12.1.1",
                 "plan_digest": DIGEST, "unconfirmed_identity_matches": list(matches),
-                "private_channel_additions": list(additions), "adoption_candidates": list(candidates),
+                "private_channel_additions": list(additions),
                 "archive_sha256": hashlib.sha256(self.archive.read_bytes()).hexdigest()}
 
     def execute_approved(self, preview, **options):
@@ -176,7 +176,7 @@ class ServerImportFailures(unittest.TestCase):
             self.reviewed_preview([match]), expected_plan_digest=DIGEST, confirm_identity_matches=True)
         self.assertEqual(result, {"status": "complete"})
         self.assertEqual(self.approval(execution), {"plan_digest": DIGEST, "confirm_identity_matches": True,
-                                                    "confirm_private_additions": False, "confirm_channel_adoption": None})
+                                                    "confirm_private_additions": False})
 
     def test_people_added_to_existing_private_channels_must_be_confirmed(self):
         added = {"channel_id": "CPRIV01", "channel_name": "launch", "target_channel_id": "c" * 26, "usernames": ["two"]}
@@ -189,23 +189,7 @@ class ServerImportFailures(unittest.TestCase):
             self.reviewed_preview(additions=[added]), expected_plan_digest=DIGEST, confirm_private_additions=True)
         self.assertEqual(result, {"status": "complete"})
         self.assertEqual(self.approval(execution), {"plan_digest": DIGEST, "confirm_identity_matches": False,
-                                                    "confirm_private_additions": True, "confirm_channel_adoption": None})
-
-    def test_channels_listed_for_adoption_must_be_confirmed_and_exactly_those(self):
-        listed = {"target_channel_id": "c" * 26, "channel_name": "launch", "team": "glide-vc", "kind": "public",
-                  "source_id": "CPUB001", "creator_id": "", "create_at": 5, "post_count": 0,
-                  "reason": "it has no recorded creator (an import made it) and holds no post of this archive"}
-        for given in (None, [], ["d" * 26], ["c" * 26, "d" * 26]):
-            with self.subTest(given=given):
-                with self.assertRaisesRegex(ValueError, "channel_adoption_(unconfirmed|mismatch)"):
-                    self.execute_approved(self.reviewed_preview(candidates=[listed]), expected_plan_digest=DIGEST,
-                                          confirm_channel_adoption=given)
-        for given in (["c" * 26], "all"):
-            with self.subTest(given=given):
-                result, execution = self.execute_approved(self.reviewed_preview(candidates=[listed]),
-                                                          expected_plan_digest=DIGEST, confirm_channel_adoption=given)
-                self.assertEqual(result, {"status": "complete"})
-                self.assertEqual(self.approval(execution)["confirm_channel_adoption"], given)
+                                                    "confirm_private_additions": True})
 
     def test_the_import_in_the_maintenance_window_is_bound_to_the_reviewed_plan(self):
         calls = []

@@ -9,7 +9,6 @@ from .import_bundle import write_bundle, validate_native_posts
 from .import_channels import channel_plans
 from .import_identity import resolve_identities, unconfirmed_matches, verify_historical_workspaces
 from .import_target import (
-    adoption_candidates,
     destination_team,
     bind_channels,
     scan_posts,
@@ -75,21 +74,6 @@ def require_confirmed_private_additions(plan, confirmed):
     require(not waiting or confirmed, "private_channel_additions_unconfirmed", count=people, channels=len(waiting))
 
 
-def require_confirmed_adoptions(plan, confirmed):
-    """No existing channel is used on a guess: the person reviewing names exactly the channels listed.
-
-    `confirmed` is "all" (every channel of the reviewed plan, which the digest fixes) or the list of
-    their Mattermost channel IDs; a list that is not the listed set, short or long, is refused. A plan
-    that lists none has nothing to confirm.
-    """
-    waiting = sorted(row["target_channel_id"] for row in plan["adoption_candidates"])
-    if not waiting or confirmed == "all":
-        return
-    require(confirmed, "channel_adoption_unconfirmed", channel_ids=waiting)
-    named = isinstance(confirmed, (list, tuple)) and all(isinstance(item, str) for item in confirmed)
-    require(named and sorted(set(confirmed)) == waiting, "channel_adoption_mismatch", channel_ids=waiting)
-
-
 def _plan_digest(plan):
     # The address is how this server was reached, not what the plan changes: the same
     # plan is reviewed through the public service and executed through the maintenance one.
@@ -123,7 +107,6 @@ class ImportSession:
         self.channels = channel_plans(source, self.users, team)
         bind_channels(client, source, self.users, self.channels, self.destination)
         self.existing = scan_posts(client, source.workspace, self.channels, progress)
-        self.candidates = adoption_candidates(source, self.channels, self.existing, operator_id)
         if verify_channel_workspaces(
             client, source, self.users, self.channels, self.destination, self.existing, operator_id
         ):
@@ -165,7 +148,6 @@ class ImportSession:
             "team",
             "name",
             "target_id",
-            "adoption_candidate",
             "legacy_namespace_fallback",
         )
         return [
@@ -226,7 +208,6 @@ class ImportSession:
             "membership_changes": self.membership_changes,
             "membership_plan": self.memberships,
             "private_channel_additions": private_additions(self.channels, self.memberships),
-            "adoption_candidates": self.candidates,
             "existing_accounts_digest": hashlib.sha256(canonical(self.accounts).encode()).hexdigest(),
             "largest_attachment_bytes": self.largest_attachment(),
             "channel_plan": self.channel_preview(),
@@ -660,7 +641,6 @@ def import_archive(
     expected_plan_digest=None,
     confirm_identity_matches=False,
     confirm_private_additions=False,
-    confirm_channel_adoption=None,
 ):
     # What changes Mattermost is always a plan a person reviewed, never a default.
     require(not execute or expected_plan_digest is not None, "import_plan_digest_required")
@@ -698,7 +678,6 @@ def import_archive(
         )
         require_confirmed_identities(receipt, confirm_identity_matches)
         require_confirmed_private_additions(receipt, confirm_private_additions)
-        require_confirmed_adoptions(receipt, confirm_channel_adoption)
         session.prepare_updates(receipt)
         result = (
             _execute(session, me, run, binding, mmctl_binary, allow_missing_attachments)
