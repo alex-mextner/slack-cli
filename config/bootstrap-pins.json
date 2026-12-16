@@ -1,0 +1,35 @@
+{
+  "uv_version": "0.13.15",
+  "python_version": "3.12.15",
+  "python_build": "20261021",
+  "pillow_version": "13.0.0",
+  "uv_artifacts": {
+    "x86_64-unknown-linux-gnu": {
+      "sha256": "0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab",
+      "url": "https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "aarch64-unknown-linux-gnu": {
+      "sha256": "9c7ffc5ef480251577f6388ef1c09b5d717a61df5b23bdbd03ebf63ee9102767",
+      "url": "https://github.com/astral-sh/uv/releases/download/0.13.15/uv-aarch64-unknown-linux-gnu.tar.gz"
+    },
+    "x86_64-apple-darwin": {
+      "sha256": "75e3ab5a3697d6dcc63c1a164d22e1737b7f3d14f81ee0a139eae6727f95def5",
+      "url": "https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-apple-darwin.tar.gz"
+    },
+    "aarch64-apple-darwin": {
+      "sha256": "fd5de59c5e2bb987ee79ecfc4176973a0ad0befa8a8833e2dbf09a17678a6c21",
+      "url": "https://github.com/astral-sh/uv/releases/download/0.13.15/uv-aarch64-apple-darwin.tar.gz"
+    }
+  },
+  "pillow_wheel_hashes": [
+    "67c8d44ad89fa7eb88de5d6ef6199b1e03dd24974f85a67639fc8badb801fe79",
+    "fc481f742ccda20e9ed760b8f978dff50f2a4e9bc253ac167fb0a05b0783ef52",
+    "8bf295fe459343bc6093c8e5e0df60bfa189e0fcb775a22e2c2488fdeccc6c0d",
+    "42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca"
+  ],
+  "sources": {
+    "uv": "https://api.github.com/repos/astral-sh/uv/releases/tags/0.13.15",
+    "python": "https://raw.githubusercontent.com/astral-sh/uv/0.13.15/crates/uv-python-managed/download-metadata.json",
+    "pillow": "https://pypi.org/pypi/Pillow/13.0.0/json"
+  }
+}

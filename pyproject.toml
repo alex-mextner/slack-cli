@@ -3,10 +3,15 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 [project]
 name = "glide-slack-cli"
-version = "0.1.0"
+version = "0.2.0"
 description = "Authorized Slack history archives and Mattermost migration"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
+dependencies = ["Pillow>=13.0.0,<14"]
+readme = "README.md"
 [project.scripts]
 slack-cli = "slack_cli.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+slack_cli = ["assets/*.html", "assets/*.css", "assets/*.js", "assets/*.json"]

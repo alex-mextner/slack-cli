@@ -1,0 +1,128 @@
+name: migration-acceptance
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: migration-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  installed-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build and install the wheel
+        run: |
+          python3 -m venv /tmp/slack-ci-build
+          /tmp/slack-ci-build/bin/pip install build
+          /tmp/slack-ci-build/bin/python -m build
+          python3 -m venv /tmp/slack-ci-installed
+          /tmp/slack-ci-installed/bin/pip install dist/*.whl
+          /tmp/slack-ci-installed/bin/slack-cli --version
+      - name: Run installed-package regressions
+        run: /tmp/slack-ci-installed/bin/python -m unittest discover -s tests -p 'test_*.py'
+  native-mattermost:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: mattermost
+          POSTGRES_USER: mattermost
+          POSTGRES_PASSWORD: disposable-ci-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mattermost -d mattermost"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install published-package layout
+        run: |
+          python3 -m venv /tmp/slack-ci-native
+          /tmp/slack-ci-native/bin/pip install .
+      - name: Prepare the isolated shared import directory
+        run: sudo install -d -m 0700 -o 2000 -g 2000 /tmp/slack-native-shared
+      - name: Start disposable pinned Mattermost
+        run: >-
+          docker run -d --name native-mm --network host --memory 1500m --cpus 2
+          -v /tmp/slack-native-shared:/tmp/slack-native-shared
+          -e MM_SQLSETTINGS_DRIVERNAME=postgres
+          -e 'MM_SQLSETTINGS_DATASOURCE=postgres://mattermost:disposable-ci-password@127.0.0.1:5432/mattermost?sslmode=disable&connect_timeout=10'
+          -e MM_SERVICESETTINGS_SITEURL=https://migration.invalid
+          -e MM_SERVICESETTINGS_ENABLECUSTOMEMOJI=true
+          -e MM_SERVICESETTINGS_ENABLELOCALMODE=true
+          -e MM_SERVICESETTINGS_LOCALMODESOCKETLOCATION=/tmp/slack-native-shared/local.socket
+          -e MM_SERVICESETTINGS_ENABLEUSERACCESSTOKENS=true
+          -e MM_SERVICESETTINGS_ENABLEOAUTHSERVICEPROVIDER=true
+          -e MM_TEAMSETTINGS_ENABLEOPENSERVER=true
+          -e MM_TEAMSETTINGS_ENABLEJOINLEAVEMESSAGEBYDEFAULT=false
+          -e MM_EMAILSETTINGS_REQUIREEMAILVERIFICATION=false
+          -e MM_EMAILSETTINGS_SENDEMAILNOTIFICATIONS=false
+          -e MM_EMAILSETTINGS_SENDPUSHNOTIFICATIONS=false
+          -e MM_LOGSETTINGS_CONSOLELEVEL=WARN
+          -e MM_FILESETTINGS_MAXFILESIZE=536870912
+          -e MM_SERVICESETTINGS_MAXFILESIZE=536870912
+          -e GOMAXPROCS=2 -e GOMEMLIMIT=768MiB
+          mattermost/mattermost-team-edition:12.1.1@sha256:f27a03a3a2ef808fb9c82b95ee22a4b9fc6466b423812202f6831307e6336434
+      - name: Native import, byte verification and replay
+        run: >-
+          sudo env NATIVE_RUN_UID=2000 NATIVE_SHARED_DIR=/tmp/slack-native-shared
+          NATIVE_MM_SOCKET=/tmp/slack-native-shared/local.socket
+          NATIVE_MM_DECLARED_ORIGIN=https://migration.invalid
+          NATIVE_REPORT_DIR=/tmp/slack-native-shared/artifacts
+          /tmp/slack-ci-native/bin/python tests/native_acceptance.py
+      - name: Preserve native evidence
+        if: always()
+        run: |
+          mkdir -p native-artifacts
+          if sudo test -d /tmp/slack-native-shared/artifacts; then
+            sudo cp -r /tmp/slack-native-shared/artifacts/. native-artifacts/
+            sudo chown -R "$(id -u):$(id -g)" native-artifacts
+          fi
+          docker logs native-mm > native-artifacts/server.log 2>&1 || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: native-mattermost-${{ github.sha }}
+          path: native-artifacts/
+          retention-days: 14
+          if-no-files-found: error
+  portable-macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build the exact portable release
+        run: |
+          python3 -m venv "$RUNNER_TEMP/portable-build"
+          "$RUNNER_TEMP/portable-build/bin/pip" install uv==0.13.15
+          PATH="$RUNNER_TEMP/portable-build/bin:$PATH" "$RUNNER_TEMP/portable-build/bin/python" scripts/build_release.py --output-dir "$RUNNER_TEMP/portable-release"
+      - name: Install without system Python and execute native Darwin binaries
+        run: >-
+          "$RUNNER_TEMP/portable-build/bin/python" tests/portable_acceptance.py
+          --archive "$RUNNER_TEMP/portable-release/"*.tar.gz
+          --evidence "$RUNNER_TEMP/portable-evidence"
+          --expected-commit "$GITHUB_SHA"
+          --expected-platform darwin_amd64
+      - name: Preserve portable evidence and the tested bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: portable-macos-intel-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/portable-release/
+            ${{ runner.temp }}/portable-evidence/
+          retention-days: 14
+          if-no-files-found: error
