@@ -12,7 +12,7 @@ Unpack the portable bundle, run its installer, then start:
 slack-cli
 ```
 
-The setup window has **Connect Slack** and **Connect Mattermost** buttons. Login uses each service's normal authorization page, a local callback, PKCE, and a single-use state value. A workspace operator registers the public OAuth applications once; public application IDs can be bundled with the utility. See [installation and account setup](docs/installation.md), [application registration](config/), and [archive format](docs/archive-format.md).
+The setup window has **Sign in to Slack** and **Sign in to Mattermost** buttons. Login uses each service's normal authorization page, a local callback, PKCE, and a single-use state value. A workspace operator registers the public OAuth applications once; public application IDs can be bundled with the utility. See [installation and account setup](docs/installation.md), [application registration](config/), and [archive format](docs/archive-format.md).
 
 Source installation requires Python 3.11 or newer:
 
