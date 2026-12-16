@@ -34,7 +34,7 @@ class Server(EmptyDestination):
 
     def __init__(self, users, creates=True):
         super().__init__(users)
-        self.channel_rows, self.stored, self.creates = [], [], creates
+        self.channel_rows, self.stored, self.creates, self.jobs = [], [], creates, []
         self.clock = 1_700_000_000_000
 
     def channels(self):
@@ -53,6 +53,9 @@ class Server(EmptyDestination):
         if path.startswith("/teams/" + TEAM["id"] + "/members/"):
             self.calls.append((method, path))
             return {"delete_at": 0}
+        if path.startswith("/jobs/type/"):
+            self.calls.append((method, path))
+            return self.jobs
         if path.startswith("/jobs/") and not path.startswith("/jobs/type/"):
             self.calls.append((method, path))
             return {"id": path.rsplit("/", 1)[1], "status": "error"}  # the job an earlier attempt left has failed
@@ -163,6 +166,20 @@ class ChannelAdoption(unittest.TestCase):
         for way_out in ("rename", "delete", "run the same command again"):
             self.assertIn(way_out, str(error))
         self.assertEqual([row["name"] for row in server.channel_rows], ["launch", "ops"])  # no second copy was planned
+
+    def test_a_job_still_running_is_named_before_the_channels_it_has_made(self):
+        # Mattermost makes every channel before it posts anything, so a running import looks like a leftover,
+        # and renaming or deleting one of its channels would break it.
+        server = Server(self.fixture.targets())
+        self.interrupted_run(server)
+        server.jobs = [{"id": JOB, "status": "in_progress"}]
+        for execute in (False, True):
+            with self.subTest(execute=execute), self.assertRaises(MigrationError) as raised:
+                self.run_import(server, execute, expected_plan_digest=DIGEST if execute else None)
+            self.assertEqual(raised.exception.code, "native_import_in_progress")
+            self.assertEqual(raised.exception.details["job_id"], JOB)
+        server.jobs = []  # it ended: now the channels are what they look like
+        self.assertEqual(self.stopped(server).code, "channel_adoption_unconfirmed")
 
     def test_renaming_or_deleting_the_leftovers_lets_the_rerun_start_fresh(self):
         for way in ("rename", "delete"):

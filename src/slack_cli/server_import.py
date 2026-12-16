@@ -358,9 +358,15 @@ def _staged_import(staged, team, execute, progress, identity_map, state_dir,
         # exposed surface, so the preview runs in a worker that has given up root for good,
         # exactly like the real import; root keeps only staging, the lock, the service
         # actions and what it reads back from the worker as plain JSON.
-        preview = isolated(account, lambda report: _preflight(
-            staged.path, team, upstream, client, report, identity_map,
-            staged.directory / PREVIEW, execute, allow_missing), progress)
+        try:
+            preview = isolated(account, lambda report: _preflight(
+                staged.path, team, upstream, client, report, identity_map,
+                staged.directory / PREVIEW, execute, allow_missing), progress)
+        except MigrationError as stop:
+            if stop.code == "channel_adoption_unconfirmed":
+                # The channels an import job still running has made so far look like an interrupted import's leftovers.
+                refuse_live_import_job(client)
+            raise
         require(preview["archive_sha256"] == staged.sha256, "operator_archive_changed")
         if not execute:
             return preview

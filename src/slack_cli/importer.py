@@ -659,7 +659,15 @@ def import_archive(
         state_dir or Path.home() / ".local/state/glide-slack-cli/imports"
     )
     with Archive(archive) as source:
-        session = ImportSession(source, client, team, identity_map, progress, operator_id=me["id"])
+        try:
+            session = ImportSession(source, client, team, identity_map, progress, operator_id=me["id"])
+        except MigrationError as stop:
+            if stop.code == "channel_adoption_unconfirmed":
+                # Mattermost makes every channel before it posts anything, so a job still running has made channels
+                # that look like an interrupted import's leftovers, and renaming or deleting one breaks that job.
+                # A plan that cannot be built has no run directory: the marker and the server's own list tell.
+                _refuse_running_import(client, base / "stopped", {"origin": client.origin, "team": team})
+            raise
         receipt = session.preview()
         run, binding = _run_directory(
             base, source, client, me, team, receipt["plan_digest"]

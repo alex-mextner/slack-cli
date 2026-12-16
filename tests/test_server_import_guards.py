@@ -31,7 +31,7 @@ class LiveService:
 
 
 class RunningImportGuard(unittest.TestCase):
-    def execute(self, jobs):
+    def execute(self, jobs, preview_error=None):
         staged = SimpleNamespace(path=Path("/archive.zip"), directory=Path("/staging"), sha256="1" * 64)
         preview = {"archive_sha256": staged.sha256, "plan_digest": DIGEST, "target_version": "12.1.1",
                    "unconfirmed_identity_matches": [], "private_channel_additions": []}
@@ -40,7 +40,7 @@ class RunningImportGuard(unittest.TestCase):
         with patch.object(server_import, "_runtime", return_value=Path("/runtime")), \
              patch.object(server_import, "_operator_session", return_value=nullcontext(LiveService(jobs))), \
              patch.object(server_import, "isolated", IsolatedWorker()), \
-             patch.object(server_import, "_preflight", return_value=preview), \
+             patch.object(server_import, "_preflight", return_value=preview, side_effect=preview_error), \
              patch.object(server_import, "_maintenance", self.stop), \
              patch.object(server_import, "_execute_server", self.execution):
             return server_import._staged_import(staged, "glide-vc", True, None, None, None, False, None,
@@ -58,6 +58,16 @@ class RunningImportGuard(unittest.TestCase):
 
     def test_a_queued_import_job_is_refused_too(self):
         self.assert_refused([{"id": "J" * 26, "status": "pending"}], "pending")
+
+    def test_channels_nothing_vouches_for_do_not_hide_the_job_that_is_making_them(self):
+        stop = MigrationError("channel_adoption_unconfirmed", channel_ids=["a" * 26], count=1, unvouched_channels=[
+            {"channel_id": "a" * 26, "name": "launch", "reason": "no recorded creator, holds no post of this archive"}])
+        with self.assertRaisesRegex(MigrationError, "native_import_in_progress"):
+            self.execute([{"id": "J" * 26, "status": "in_progress"}], stop)
+        self.execution.assert_not_called()
+        self.stop.assert_not_called()
+        with self.assertRaisesRegex(MigrationError, "channel_adoption_unconfirmed"):
+            self.execute([], stop)
 
     def test_jobs_that_ended_do_not_hold_the_operator_back(self):
         ended = [{"id": str(index) * 26, "status": status}
