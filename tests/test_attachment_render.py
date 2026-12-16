@@ -425,10 +425,12 @@ class CapTests(unittest.TestCase):
         )
         self.assertEqual(len(NOTICE.findall(message)), 1)
 
-    def test_text_alone_is_never_shortened(self):
+    def test_text_is_shortened_only_when_it_cannot_fit_alone(self):
         text = "x" * NATIVE_POST_LIMIT
         self.assertEqual(render(text, {"attachments": [{"text": "extra"}]}), text)
-        self.assertEqual(len(render(text + "x")), NATIVE_POST_LIMIT + 1)
+        cut = render(text + "x")
+        self.assertLessEqual(len(cut), NATIVE_POST_LIMIT)
+        self.assertRegex(cut, NOTICE.pattern + "$")
 
 
 class ImportedPostTests(unittest.TestCase):

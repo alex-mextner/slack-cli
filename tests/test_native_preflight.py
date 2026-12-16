@@ -78,11 +78,12 @@ class NativePreflightTests(unittest.TestCase):
         self.actions.assert_not_called()
         self.assertTrue(all(method == "GET" for method, _ in self.client.calls))
 
-    def test_new_long_post_fails_before_maintenance(self):
+    def test_new_long_post_is_previewed_as_cut_before_maintenance(self):
         self.fixture.messages[0]["text"] = "x" * 16384
         self.fixture.write()
-        with self.assertRaisesRegex(MigrationError, "message_exceeds_native_limit"):
-            self.preview(execute=True)
+        plan = self.preview()
+        self.assertEqual(plan["truncated_messages"]["count"], 1)
+        self.assertGreater(plan["truncated_messages"]["omitted_characters"], 0)
         self.assert_read_only()
 
     def test_new_invalid_native_reaction_fails_before_maintenance(self):

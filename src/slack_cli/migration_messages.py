@@ -50,7 +50,7 @@ FRIENDLY = {
     "author_outside_direct_conversation": "A person who is not a member of this direct conversation wrote in it. Review the archive; the author must belong to the conversation.",
     # Conversations and posts
     "channel_name_collision": "Two Slack conversations would get the same Mattermost channel name. The details name them; rename one in Slack and export again, or import them separately.",
-    "message_exceeds_native_limit": "A message is longer than Mattermost can store (16,383 characters after conversion). The details name its conversation and Slack time.",
+    "message_exceeds_native_limit": "A message cannot be shortened to fit the largest post Mattermost stores, because the reactions and file names that follow its text are by themselves too long. The details name its conversation and Slack time.",
     "native_timestamp_identity_collision": "Two messages in one conversation would share the same millisecond and text, and Mattermost cannot keep both. The details name the conversation and time.",
     "duplicate_destination_source_key": "Two Mattermost posts claim to be the same Slack message. The details name the conversation and time; remove the duplicate before importing again.",
     "reaction_actor_count_mismatch": "A message lists more reacting people than its recorded count, so the archive's reaction data is inconsistent. Export the archive again.",

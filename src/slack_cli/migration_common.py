@@ -9,8 +9,18 @@ import re
 import tempfile
 from .migration_messages import FRIENDLY, GENERIC
 
-# Mattermost's maximum post message length, counted in characters.
+# Mattermost's maximum post message length, counted in characters, when the server does not say.
 NATIVE_POST_LIMIT = 16383
+
+
+def post_limit(config):
+    """The largest post the destination stores: what its client configuration states, else the usual.
+
+    Mattermost states it as text (MaxPostSize) and it depends on how the server's database was made.
+    An answer that is not a positive whole number is not trusted.
+    """
+    value = config.get("MaxPostSize")
+    return int(value) if isinstance(value, str) and value.isdigit() and int(value) > 0 else NATIVE_POST_LIMIT
 
 
 class MigrationError(ValueError):

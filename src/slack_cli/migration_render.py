@@ -405,23 +405,25 @@ def _cut_point(added):
 
 
 def _shortened(body, floor, cut):
-    """`body` up to `cut` (never before `floor`), ended cleanly, then the notice."""
+    """`body` up to `cut` (never before `floor`), ended cleanly, then the notice; and how much that omits."""
     stop = floor + _cut_point(body[floor:cut])
     kept = body[:stop]
     fence = _open_fence(kept)
     if fence:
         kept = kept.rstrip("\n") + "\n" + fence
-    return kept + TRUNCATION_NOTICE.format(len(body) - stop)
+    return kept + TRUNCATION_NOTICE.format(len(body) - stop), len(body) - stop
 
 
-def render_history(row, users, channels, aliases=None):
-    """Render an archive row as its native post: `(message, closed, empty)`.
+def render_post(row, users, channels, aliases=None, limit=NATIVE_POST_LIMIT):
+    """Render an archive row as its native post: `(message, closed, empty, omitted)`.
 
-    Slack's text, then attachment and block content, then the reaction and file
-    footers. Only the added content is ever cut to fit NATIVE_POST_LIMIT; the
-    message's own text and the footers stay whole, so a text that is too long by
-    itself still fails the caller's size check instead of losing words. When not
-    even the notice fits beside them, the added content is left out without one.
+    Slack's text, then attachment and block content, then the reaction and file footers, in at
+    most `limit` characters. What does not fit is cut at a line or word boundary and followed by
+    a notice that says how much, and `omitted` is that many characters of Slack content (0 when
+    nothing was cut). The added content goes first, so the message's own text stays whole while it
+    fits; a text that is too long by itself is cut too, and the footers stay whole. When not even
+    the notice fits beside what must stay, the added content is left out without one, and a text
+    that cannot be made to fit is returned whole for the caller's size check to refuse.
     """
     reactions, files = row.get("reactions", []), row.get("files", [])
 
@@ -432,20 +434,30 @@ def render_history(row, users, channels, aliases=None):
     source = message_source(row)
     body = translate(source, users, channels)
     result = finish(body)
-    if source == row["text"] or len(result[0]) <= NATIVE_POST_LIMIT:
-        return result
-    # The rendered message text is what `floor` protects from any cut.
+    if len(result[0]) <= limit:
+        return (*result, 0)
+    # The rendered message text is what `floor` protects from any cut, as long as it fits alone.
     own = translate(row["text"], users, channels)
-    floor = _common_length(own, body)
-    if len(finish(_shortened(body, floor, floor))[0]) > NATIVE_POST_LIMIT:
-        return finish(own)
+    floor = _common_length(own, body) if len(finish(own)[0]) <= limit else 0
+
+    def cut_at(cut):
+        shortened, omitted = _shortened(body, floor, cut)
+        return (*finish(shortened), omitted)
+
+    if len(cut_at(floor)[0]) > limit:
+        return (*finish(own), len(body) - floor) if floor else (*result, 0)
     # Nothing cut beyond the limit can fit, so the search never reads far into
     # huge content. `low` fits; `high` is taken not to.
-    low, high = floor, min(len(body), NATIVE_POST_LIMIT + 1)
+    low, high = floor, min(len(body), limit + 1)
     while high - low > 1:
         middle = (low + high) // 2
-        if len(finish(_shortened(body, floor, middle))[0]) <= NATIVE_POST_LIMIT:
+        if len(cut_at(middle)[0]) <= limit:
             low = middle
         else:
             high = middle
-    return finish(_shortened(body, floor, low))
+    return cut_at(low)
+
+
+def render_history(row, users, channels, aliases=None, limit=NATIVE_POST_LIMIT):
+    """`render_post` without the count of what was cut: `(message, closed, empty)`."""
+    return render_post(row, users, channels, aliases, limit)[:3]

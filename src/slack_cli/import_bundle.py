@@ -19,7 +19,7 @@ from .migration_common import (
     native_emoji_name,
     digest_file,
 )
-from .migration_render import render_history
+from .migration_render import render_post
 from .import_emoji_target import scoped_catalog
 
 
@@ -89,11 +89,12 @@ def native_post(row, archive, users, channels, existing=None, allow_missing=Fals
             or users[row["user_id"]].get("kind") in ("bot", "system"),
             "author_outside_direct_conversation",
         )
-    body, closed, empty = render_history(
-        row, users, channels, getattr(archive, "emoji_aliases", {})
+    limit = getattr(archive, "post_limit", NATIVE_POST_LIMIT)
+    body, closed, empty, omitted = render_post(
+        row, users, channels, getattr(archive, "emoji_aliases", {}), limit
     )
     require(
-        len(body) <= NATIVE_POST_LIMIT,
+        len(body) <= limit,
         "message_exceeds_native_limit",
         channel_id=row["channel_id"],
         ts=row["ts"],
@@ -118,6 +119,8 @@ def native_post(row, archive, users, channels, existing=None, allow_missing=Fals
         "empty_message_placeholder": empty,
         "closed_truncated_code_fence": closed,
     }
+    if omitted:
+        metadata["omitted_characters"] = omitted
     if existing:
         old = existing.get("props", {}).get("chatapp_slack_import", {})
         if row.get("_deferred_update"):
@@ -229,17 +232,32 @@ def post_records(archive, users, channels, existing, allow_missing, selected=Non
                 yield record
 
 
+def _cut_posts(records):
+    """The posts that were cut to fit the limit: conversation, Slack time and what was omitted."""
+    result = []
+    for record in records:
+        post = record.get("post") or record.get("direct_post") or {}
+        for item in [post, *post.get("replies", [])]:
+            metadata = item.get("props", {}).get("chatapp_slack_import", {})
+            if metadata.get("omitted_characters"):
+                result.append({"channel_id": metadata["channel_id"], "ts": metadata["ts"],
+                               "omitted_characters": metadata["omitted_characters"]})
+    return result
+
+
 def validate_native_posts(archive, users, channels, existing=None):
-    # Materialize each source post through exactly the native serializer used by
-    # the bundle, including newly exported posts, before any destination write.
-    count = 0
+    """Materialize each source post through exactly the native serializer used by the bundle,
+    including newly exported posts, before any destination write; return how many there are
+    and which of them had to be cut to fit the limit."""
+    count, cut = 0, []
     for record in post_records(
         archive, users, channels, existing or {}, allow_missing=True
     ):
         post = record.get("post") or record["direct_post"]
         count += 1 + len(post.get("replies", []))
+        cut.extend(_cut_posts([record]))
     require(count == len(archive.messages), "native_serialization_count_mismatch")
-    return count
+    return count, cut
 
 
 def _zip_info(name):
@@ -348,11 +366,13 @@ def _write_native(
         raw = "".join(canonical(row) + "\n" for row in records).encode()
         destination.writestr(_zip_info("import.jsonl"), raw)
         _write_data(archive, destination, assets, references)
+    cut = _cut_posts(records)
     return {
         "lines": len(records),
         "attachments": len(references),
         "custom_emoji": len(assets),
         "builtin_emoji_aliases": aliases,
+        **({"truncated_messages": cut} if cut else {}),
     }
 
 

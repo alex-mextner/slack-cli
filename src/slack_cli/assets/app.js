@@ -300,6 +300,15 @@ function renderMemberships(result, preview) {
   $("membership-list").replaceChildren(...members.map(item=>membershipRow(item)),
     ...teams.map(item=>membershipRow(item,true)));
 }
+function reviewSummary(result) {
+  const archived=(result.archived_channels||[]).length;
+  const cut=result.truncated_messages;
+  return "New archive profiles (sign-in disabled, placeholder address): "+(result.new_disabled_accounts||[]).length+
+    ". Messages already imported: "+(result.existing_messages||0)+"."+
+    (archived?" Archived channels (imported archived, no members added): "+archived+".":"")+
+    (cut?" Messages cut to fit the post limit of "+cut.post_limit+" characters: "+cut.count+
+      " ("+cut.omitted_characters+" characters omitted).":"");
+}
 function renderPreview(job) {
   const result=operatorResult(job);
   const preview=job.status==="preview" && $("source-archive").checked &&
@@ -316,9 +325,7 @@ function renderPreview(job) {
   renderFallbacks(result,preview);
   renderMemberships(result,preview);
   $("missing-files-choice").hidden=!preview||operator||!missing;
-  $("review-accounts").textContent="New archive profiles (sign-in disabled, placeholder address): "+(result.new_disabled_accounts||[]).length+
-    ". Messages already imported: "+(result.existing_messages||0)+"."+
-    ((result.archived_channels||[]).length?" Archived channels (imported archived, no members added): "+result.archived_channels.length+".":"");
+  $("review-accounts").textContent=reviewSummary(result);
   renderIdentityReview(result,preview);
   renderNotice("preview-warning", conflicts&&preview ? "Changes found in previously imported messages: "+conflicts+
     ". An operator must review them before continuing." : "");

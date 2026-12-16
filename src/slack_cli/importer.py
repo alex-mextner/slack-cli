@@ -31,6 +31,7 @@ from .migration_common import (
     save_json,
     canonical,
     digest_file,
+    post_limit,
     MigrationError,
 )
 from .mm_api import Mattermost
@@ -122,13 +123,14 @@ class ImportSession:
             client, self.channels, self.users, self.destination, targets
         )
         self.membership_changes = len(self.memberships["memberships"])
-        validate_native_posts(source, self.users, self.channels, self.existing)
+        self.config = client.request("GET", "/config/client?format=old")
+        source.post_limit = post_limit(self.config)
+        _, self.truncated = validate_native_posts(source, self.users, self.channels, self.existing)
         self.updates, self.conflicts, self.equivalent = plan_updates(
             source, self.users, self.channels, self.existing
         )
         self.selected = selected_messages(source, self.existing)
         self.selected.update(self.equivalent)
-        self.config = client.request("GET", "/config/client?format=old")
 
     def largest_attachment(self):
         sizes = [
@@ -219,10 +221,21 @@ class ImportSession:
                 if c.get("fallback_from_group_dm")
             ],
         }
+        result.update(self.findings())
+        result["plan_digest"] = _plan_digest(result)
+        return result
+
+    def findings(self):
+        """The preview items that exist only when there is something to say, so a plan without them is unchanged."""
+        result = {}
         archived = archived_channels(self.channels)
         if archived:
             result["archived_channels"] = archived
-        result["plan_digest"] = _plan_digest(result)
+        if self.truncated:
+            result["truncated_messages"] = {
+                "count": len(self.truncated), "post_limit": self.source.post_limit,
+                "omitted_characters": sum(row["omitted_characters"] for row in self.truncated),
+                "messages": self.truncated[:100]}
         return result
 
     def prepare_updates(self, receipt):
