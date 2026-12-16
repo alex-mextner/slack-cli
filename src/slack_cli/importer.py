@@ -80,7 +80,7 @@ def _missing_files(source):
 
 
 class ImportSession:
-    def __init__(self, source, client, team, identity_map, progress):
+    def __init__(self, source, client, team, identity_map, progress, operator_id=None):
         self.source, self.client, self.team, self.progress = (
             source,
             client,
@@ -97,7 +97,7 @@ class ImportSession:
         bind_channels(client, source, self.users, self.channels, self.destination)
         self.existing = scan_posts(client, source.workspace, self.channels, progress)
         if verify_channel_workspaces(
-            client, source, self.users, self.channels, self.destination, self.existing
+            client, source, self.users, self.channels, self.destination, self.existing, operator_id
         ):
             self.existing = scan_posts(
                 client, source.workspace, self.channels, progress
@@ -617,7 +617,7 @@ def import_archive(
         state_dir or Path.home() / ".local/state/glide-slack-cli/imports"
     )
     with Archive(archive) as source:
-        session = ImportSession(source, client, team, identity_map, progress)
+        session = ImportSession(source, client, team, identity_map, progress, operator_id=me["id"])
         receipt = session.preview()
         run, binding = _run_directory(
             base, source, client, me, team, receipt["plan_digest"]

@@ -207,5 +207,68 @@ class PurposeTokenTests(unittest.TestCase):
         self.assertNotIn("target_id", plan)
 
 
+class ProvenanceTests(unittest.TestCase):
+    """A purpose any member can write names a channel; it must not hand the import a channel."""
+
+    SCOPED = "slack-" + WORKSPACE.lower() + "-" + SOURCE.lower()
+    MARKER = "Historical Slack workspace " + WORKSPACE + " conversation " + SOURCE
+    MEMBER_CREATOR = "m" * 26
+
+    def setUp(self):
+        self.archive = SimpleNamespace(
+            workspace=WORKSPACE, owner="UOWNER01", messages={(SOURCE, "1700000000.000001"): {}},
+            conversations={SOURCE: {"id": SOURCE, "name": "engineering", "type": "Public Channel",
+                                   "members": ["UOWNER01", "UMEMBER1"]}})
+        self.plans = channel_plans(self.archive, USERS, TEAM["name"])
+        self.client = Client()
+
+    def channel(self, name, creator, purpose=None, identifier="a"):
+        return {**TARGET, "id": identifier * 26, "name": name, "type": "O", "creator_id": creator,
+                "purpose": self.MARKER if purpose is None else purpose}
+
+    def adopt(self, *channels, posts=()):
+        self.client.regular, self.client.saved_posts = list(channels), list(posts)
+        bind_channels(self.client, self.archive, USERS, self.plans, TEAM)
+        existing = scan_posts(self.client, WORKSPACE, self.plans)
+        verify_channel_workspaces(self.client, self.archive, USERS, self.plans, TEAM, existing, operator_id=OWNER)
+        return self.plans[SOURCE]
+
+    def test_a_scoped_channel_a_member_made_with_the_forged_purpose_is_not_adopted(self):
+        # A plain channel of that name already exists, so the import looks in the scoped namespace.
+        taken = self.channel("engineering", "z" * 26, purpose="an ordinary channel", identifier="z")
+        with self.assertRaises(MigrationError) as raised:
+            self.adopt(taken, self.channel(self.SCOPED, self.MEMBER_CREATOR, identifier="b"))
+        self.assertEqual(raised.exception.code, "unbound_destination_channel")
+        self.assertEqual(raised.exception.details["destination_name"], self.SCOPED)
+
+    def test_a_member_made_channel_with_the_plain_name_sends_the_import_to_a_new_scoped_one(self):
+        plan = self.adopt(self.channel("engineering", self.MEMBER_CREATOR))
+        self.assertEqual(plan["name"], self.SCOPED)
+        self.assertNotIn("target_id", plan)
+
+    def test_a_channel_the_importing_administrator_made_is_adopted(self):
+        self.assertEqual(self.adopt(self.channel("engineering", OWNER))["target_id"], "a" * 26)
+
+    def test_a_channel_the_bulk_importer_made_has_no_creator_and_is_adopted(self):
+        self.assertEqual(self.adopt(self.channel("engineering", ""))["target_id"], "a" * 26)
+
+    def test_a_member_made_channel_holding_a_post_of_this_archive_is_adopted(self):
+        # Only an administrator can give a post the Slack time; the post is what vouches.
+        member_made = self.channel("engineering", self.MEMBER_CREATOR)
+        self.assertEqual(self.adopt(member_made, posts=[post(target="a" * 26)])["target_id"], "a" * 26)
+
+    def test_a_member_made_channel_holding_a_post_of_some_other_archive_is_not(self):
+        plan = self.adopt(self.channel("engineering", self.MEMBER_CREATOR),
+                          posts=[post(ts="1700000999.000001", target="a" * 26)])
+        self.assertNotIn("target_id", plan)
+        self.assertEqual(plan["name"], self.SCOPED)
+
+    def test_the_older_marker_does_not_name_the_workspace_so_the_creator_cannot_vouch(self):
+        legacy = "Historical Slack conversation " + SOURCE
+        plan = self.adopt(self.channel("engineering", OWNER, purpose=legacy))
+        self.assertNotIn("target_id", plan)
+        self.assertEqual(plan["name"], self.SCOPED)
+
+
 if __name__ == "__main__":
     unittest.main()

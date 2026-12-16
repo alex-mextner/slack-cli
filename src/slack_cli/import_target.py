@@ -69,6 +69,12 @@ def _marks(channel, marker):
     return re.search(pattern, channel.get("purpose") or "") is not None
 
 
+def _made_by_import(channel, operator_id):
+    """Whether no member made the channel: its recorded creator is the importing administrator,
+    or none (the bulk importer records no creator, a channel made through the API always does)."""
+    return channel.get("creator_id", "") in ("", operator_id)
+
+
 def _scoped_channel(plan, regular, team):
     plan["name"] = (
         "slack-" + plan["workspace_id"].lower() + "-" + plan["source_id"].lower()
@@ -91,7 +97,7 @@ def _legacy_channel_by_source(plan, regular, team):
             channel_id=plan["source_id"])
     if not matches:
         return None
-    plan["needs_workspace_proof"] = True
+    plan["needs_workspace_proof"] = plan["legacy_marker"] = True
     plan["legacy_name_candidate"] = matches[0]["name"]
     return matches[0]
 
@@ -100,12 +106,18 @@ def _find_channel(plan, regular, team):
     target = _channel_named(plan, regular, team, plan["name"])
     if not target:
         return _legacy_channel_by_source(plan, regular, team)
-    if _marks(target, plan["purpose"]):
-        return target
-    if _marks(target, "Historical Slack conversation " + plan["source_id"]):
+    # A purpose is written by whoever created the channel, so a marker names a channel and
+    # proves nothing: every adoption waits for verify_channel_workspaces to vouch for it.
+    legacy = "Historical Slack conversation " + plan["source_id"]
+    if _marks(target, legacy) and not _marks(target, plan["purpose"]):
+        plan["legacy_marker"] = True
+    if plan.get("legacy_marker") or _marks(target, plan["purpose"]):
         plan["needs_workspace_proof"] = True
         return target
-    return _scoped_channel(plan, regular, team)
+    target = _scoped_channel(plan, regular, team)
+    if target:
+        plan["needs_workspace_proof"] = True
+    return target
 
 
 def _workspace_channel_proofs(archive, posts):
@@ -122,14 +134,27 @@ def _workspace_channel_proofs(archive, posts):
     return proven
 
 
-def verify_channel_workspaces(client, archive, users, plans, team, posts):
+def _vouched(plan, proven, operator_id):
+    """What a purpose marker needs besides itself before its channel may be adopted.
+
+    Either a post of this archive in that channel (a past time that only an administrator
+    can give a post), or a channel no member made: its creator is the importing administrator
+    or the bulk importer. The legacy marker does not name the workspace, so only the posts
+    can say which workspace it was.
+    """
+    if (plan["source_id"], plan.get("target_id")) in proven:
+        return True
+    return not plan.get("legacy_marker") and plan.get("destination_creator", "") in ("", operator_id)
+
+
+def verify_channel_workspaces(client, archive, users, plans, team, posts, operator_id=None):
     proven = _workspace_channel_proofs(archive, posts)
     changed = False
     regular = None
     for plan in plans.values():
         if not plan.get("needs_workspace_proof"):
             continue
-        if (plan["source_id"], plan.get("target_id")) in proven:
+        if _vouched(plan, proven, operator_id):
             plan.pop("needs_workspace_proof", None)
             if "legacy_name_candidate" in plan:
                 plan["name"] = plan.pop("legacy_name_candidate")
@@ -142,6 +167,10 @@ def verify_channel_workspaces(client, archive, users, plans, team, posts):
         plan.pop("target_id", None)
         plan["legacy_namespace_fallback"] = True
         target = _scoped_channel(plan, regular, team)
+        # Found by its purpose again, and its posts were not scanned: only its creator can vouch.
+        if target is not None and not _made_by_import(target, operator_id):
+            raise MigrationError("unbound_destination_channel", channel_id=plan["source_id"],
+                                 destination_name=target["name"])
         _bind_target(client, plan, target, users)
         changed = True
     return changed
@@ -156,6 +185,7 @@ def _bind_target(client, plan, target, users):
         channel_id=plan["source_id"],
     )
     plan["target_id"] = target["id"]
+    plan["destination_creator"] = target.get("creator_id", "")
     if plan["type"] != "P":
         return
     allowed = {users[uid]["id"] for uid in plan["members"] if users[uid]["id"]}
