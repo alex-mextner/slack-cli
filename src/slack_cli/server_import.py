@@ -30,11 +30,6 @@ TIMER = "chatapp-backup.timer"
 SOCKET = Path("/run/chatapp/local.socket")
 STATE = Path("/persist/var/lib/chatapp")
 CONFIG = STATE / "config/config.json"
-# Where the run workspaces live, and the record of what earlier runs created. The preview, which
-# reaches the service over its public listener, and the import in the maintenance window, which
-# reaches the private server, must read the same record, so it is named by neither address.
-RUNS = STATE / "migration-runs"
-DESTINATION = "managed-chatapp"
 LIMIT = 512 * 1024 * 1024
 RESTORE_ATTEMPTS = 3
 RESTORE_PAUSE = 5
@@ -305,8 +300,6 @@ def _preflight(
         progress=progress,
         identity_map=identity_map,
         state_dir=state_dir,
-        ledger_dir=RUNS,
-        destination=DESTINATION,
     )
     require(
         preview.get("largest_attachment_bytes", 0) <= LIMIT,
@@ -338,7 +331,7 @@ def _execute_server(
         "server_import_disk_headroom",
     )
     account = pwd.getpwnam("chatapp")
-    base = Path(state_dir) if state_dir else RUNS
+    base = Path(state_dir) if state_dir else STATE / "migration-runs"
     return _run(source, team, progress, identity_map, upstream, base, account,
                 allow_missing, access_token=client.token, target_version=target_version,
                 plan_digest=plan_digest, confirm_identity_matches=confirm_identity_matches,
@@ -494,8 +487,6 @@ def _import_in_maintenance(source, team, progress, identity_map, upstream, works
                 expected_plan_digest=plan_digest,
                 confirm_identity_matches=confirm_identity_matches,
                 confirm_private_additions=confirm_private_additions,
-                ledger_dir=RUNS,
-                destination=DESTINATION,
             ), progress)
         require(CONFIG.read_bytes() == original, "declared_config_changed")
         receipt.update(backup=backup, public_config_unchanged=True, local_file_limit=LIMIT)

@@ -207,27 +207,6 @@ class ServerImportFailures(unittest.TestCase):
         self.assertEqual((calls[0]["expected_plan_digest"], calls[0]["confirm_identity_matches"]),
                          (DIGEST, True))
 
-    def test_the_preview_and_the_window_read_the_same_record_of_earlier_runs(self):
-        seen = []
-
-        def import_archive(archive, origin, token, **options):
-            seen.append((options["ledger_dir"], options["destination"]))
-            return {"conflicts": [], "missing_attachments": 0, "target_version": "12.1.1", "plan_digest": DIGEST,
-                    "unconfirmed_identity_matches": [], "private_channel_additions": [],
-                    "archive_sha256": hashlib.sha256(self.archive.read_bytes()).hexdigest(), "status": "complete"}
-
-        with patch.object(maintenance, "CONFIG", self.config), patch.object(maintenance.os, "chown"), \
-             patch.object(maintenance, "_as_user", return_value=nullcontext()), \
-             patch.object(maintenance, "isolated", in_process), \
-             patch.object(maintenance, "_native_client", return_value=self.root / "pinned-mmctl"), \
-             patch.object(maintenance, "_server", return_value=nullcontext(self.root / "local.socket")), \
-             patch.object(maintenance, "import_archive", import_archive), self.patch_services():
-            maintenance._preflight(self.archive, "glide-vc", self.root, SimpleNamespace(origin="http://127.0.0.1:8065",
-                                   token="synthetic"), None, None, self.root / "preview", False, False)
-            maintenance._run(self.archive, "glide-vc", None, None, self.root, self.base, self.account, False,
-                             plan_digest=DIGEST)
-        self.assertEqual(seen, [(maintenance.RUNS, maintenance.DESTINATION)] * 2)
-
     def test_missing_backup_restores_service_and_timer(self):
         with self.patch_services(), \
              patch.object(maintenance, "_backup_after", side_effect=ValueError("backup_missing")):

@@ -1,7 +1,6 @@
 """Plan, validate, execute and verify native historical Mattermost imports."""
 
 from __future__ import annotations
-import contextlib
 import hashlib
 import json
 from pathlib import Path
@@ -25,7 +24,6 @@ from .import_memberships import (
 from .import_updates import plan_updates, apply_updates
 from .import_verify import verify_import
 from .import_emoji_target import prepare_emoji, verify_emoji
-from .import_ledger import Ledger
 from .build_info import runtime_identity
 from .migration_common import (
     require,
@@ -93,7 +91,7 @@ def _missing_files(source):
 
 
 class ImportSession:
-    def __init__(self, source, client, team, identity_map, progress, operator_id=None, ledger=None):
+    def __init__(self, source, client, team, identity_map, progress, operator_id=None):
         self.source, self.client, self.team, self.progress = (
             source,
             client,
@@ -109,10 +107,8 @@ class ImportSession:
         self.channels = channel_plans(source, self.users, team)
         bind_channels(client, source, self.users, self.channels, self.destination)
         self.existing = scan_posts(client, source.workspace, self.channels, progress)
-        self.ledger = ledger
-        created = ledger.created(source, team) if ledger is not None else ()
         if verify_channel_workspaces(
-            client, source, self.users, self.channels, self.destination, self.existing, operator_id, created
+            client, source, self.users, self.channels, self.destination, self.existing, operator_id
         ):
             self.existing = scan_posts(
                 client, source.workspace, self.channels, progress
@@ -241,19 +237,6 @@ class ImportSession:
                 "omitted_characters": sum(row["omitted_characters"] for row in self.truncated),
                 "messages": self.truncated[:100]}
         return result
-
-    def record_created(self, job):
-        """Write down which channels the job just submitted is about to create, before it can create them.
-
-        See import_ledger: the next run for this archive recognises its own leftovers by this record.
-        A record that cannot be written costs only that recognition, never the import.
-        """
-        planned = [{key: plan[key] for key in ("source_id", "team", "name", "type")}
-                   for plan in self.channels.values() if plan["kind"] == "channel" and not plan.get("target_id")]
-        started = job.get("create_at") or (_find_job(self.client, job["id"]) or {}).get("create_at")
-        if self.ledger is not None and planned and type(started) is int:
-            with contextlib.suppress(OSError):
-                self.ledger.record(self.source, self.team, job["id"], started, planned)
 
     def prepare_updates(self, receipt):
         for conflict in self.conflicts:
@@ -393,7 +376,7 @@ def _execute(session, me, run, binding, binary, allow_missing):
         else 0
     )
     job = _native_job(
-        client, native, bundle, run, session.progress, binding, before_submit, session.record_created
+        client, native, bundle, run, session.progress, binding, before_submit
     )
     result = {"job": {"id": job["id"], "status": job["status"]}, "bundle": bundle}
     if native.validation_receipt is not None:
@@ -401,7 +384,7 @@ def _execute(session, me, run, binding, binary, allow_missing):
     return result
 
 
-def _native_job(client, native, bundle, run, progress, binding, before_submit, record=None):
+def _native_job(client, native, bundle, run, progress, binding, before_submit):
     checkpoint = run / "job.json"
     prior_job = _checkpoint_job(client, run, bundle)
     if prior_job is not None:
@@ -428,8 +411,6 @@ def _native_job(client, native, bundle, run, progress, binding, before_submit, r
         before_submit()
         job = _submit_native(client, native, name, run, bundle)
     save_json(checkpoint, {"id": job["id"], "bundle_sha256": bundle["sha256"]})
-    if record is not None:
-        record(job)
     return _wait_with_receipt(client, job["id"], progress, run, bundle, binding)
 
 
@@ -659,8 +640,6 @@ def import_archive(
     expected_plan_digest=None,
     confirm_identity_matches=False,
     confirm_private_additions=False,
-    ledger_dir=None,
-    destination=None,
 ):
     # What changes Mattermost is always a plan a person reviewed, never a default.
     require(not execute or expected_plan_digest is not None, "import_plan_digest_required")
@@ -679,8 +658,7 @@ def import_archive(
         state_dir or Path.home() / ".local/state/glide-slack-cli/imports"
     )
     with Archive(archive) as source:
-        ledger = Ledger(ledger_dir or base, destination or client.origin)
-        session = ImportSession(source, client, team, identity_map, progress, operator_id=me["id"], ledger=ledger)
+        session = ImportSession(source, client, team, identity_map, progress, operator_id=me["id"])
         receipt = session.preview()
         run, binding = _run_directory(
             base, source, client, me, team, receipt["plan_digest"]

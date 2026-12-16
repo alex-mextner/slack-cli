@@ -139,32 +139,17 @@ def _workspace_channel_proofs(archive, posts):
     return proven
 
 
-def _made_by_a_run(created, plan, name, kind, made_at):
-    """Whether an earlier run of this tool for this archive made the channel.
-
-    The tool's own record says the run's job was about to create a channel of this conversation,
-    team, name and kind, and the channel was made after that job began, which only the import
-    can have done: a channel that was there before is somebody else's, whatever its purpose says.
-    """
-    return any(row["source_id"] == plan["source_id"] and row["team"] == plan["team"] and row["name"] == name
-               and row["type"] == kind and made_at >= row["job_created_at"] for row in created)
-
-
-def _vouched(plan, proven, operator_id, receiving, created):
+def _vouched(plan, proven, operator_id, receiving):
     """What a purpose marker needs besides itself before its channel may be adopted.
 
     Either a post of this archive in that channel (a past time that only an administrator
-    can give a post), or a channel no member made, see _creator_vouches, or the leftover of an
-    earlier run of this archive, see _made_by_a_run. The legacy marker does not name the
-    workspace, so only the posts can say which workspace it was.
+    can give a post), or a channel no member made, see _creator_vouches. The legacy marker does
+    not name the workspace, so only the posts can say which workspace it was.
     """
     if (plan["source_id"], plan.get("target_id")) in proven:
         return True
-    if plan.get("legacy_marker"):
-        return False
     creator = plan.get("destination_creator", "")
-    return _creator_vouches(creator, operator_id, plan["source_id"] in receiving) or (
-        not creator and _made_by_a_run(created, plan, plan["name"], plan["type"], plan.get("destination_created_at", 0)))
+    return not plan.get("legacy_marker") and _creator_vouches(creator, operator_id, plan["source_id"] in receiving)
 
 
 def _holds_archive_post(client, archive, source_id, channel):
@@ -179,14 +164,13 @@ def _holds_archive_post(client, archive, source_id, channel):
     return False
 
 
-def _found_again_vouched(client, archive, plan, target, operator_id, receiving, created):
+def _found_again_vouched(client, archive, plan, target, operator_id, receiving):
     creator = target.get("creator_id", "")
     return (_creator_vouches(creator, operator_id, plan["source_id"] in receiving)
-            or (not creator and _made_by_a_run(created, plan, target["name"], target["type"], target.get("create_at", 0)))
             or _holds_archive_post(client, archive, plan["source_id"], target))
 
 
-def verify_channel_workspaces(client, archive, users, plans, team, posts, operator_id=None, created=()):
+def verify_channel_workspaces(client, archive, users, plans, team, posts, operator_id=None):
     proven = _workspace_channel_proofs(archive, posts)
     receiving = {channel for channel, _ in archive.messages}
     changed = False
@@ -194,7 +178,7 @@ def verify_channel_workspaces(client, archive, users, plans, team, posts, operat
     for plan in plans.values():
         if not plan.get("needs_workspace_proof"):
             continue
-        if _vouched(plan, proven, operator_id, receiving, created):
+        if _vouched(plan, proven, operator_id, receiving):
             plan.pop("needs_workspace_proof", None)
             if "legacy_name_candidate" in plan:
                 plan["name"] = plan.pop("legacy_name_candidate")
@@ -208,7 +192,7 @@ def verify_channel_workspaces(client, archive, users, plans, team, posts, operat
         plan["legacy_namespace_fallback"] = True
         target = _scoped_channel(plan, regular, team)
         # Found by its purpose again, and its posts were not scanned: its creator or its posts must vouch.
-        if target is not None and not _found_again_vouched(client, archive, plan, target, operator_id, receiving, created):
+        if target is not None and not _found_again_vouched(client, archive, plan, target, operator_id, receiving):
             raise MigrationError("unbound_destination_channel", channel_id=plan["source_id"],
                                  destination_name=target["name"])
         _bind_target(client, plan, target, users)
@@ -226,7 +210,6 @@ def _bind_target(client, plan, target, users):
     )
     plan["target_id"] = target["id"]
     plan["destination_creator"] = target.get("creator_id", "")
-    plan["destination_created_at"] = target.get("create_at", 0)
     if plan["type"] != "P":
         return
     allowed = {users[uid]["id"] for uid in plan["members"] if users[uid]["id"]}

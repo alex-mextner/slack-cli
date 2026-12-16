@@ -18,7 +18,7 @@ class CreatorlessChannels(unittest.TestCase):
         self.client = Client()
         self.messages = {(SOURCE, "1700000000.000001"): {}}
 
-    def plan(self, *channels, posts=(), created=()):
+    def plan(self, *channels, posts=()):
         archive = SimpleNamespace(
             workspace=WORKSPACE, owner="UOWNER01", messages=self.messages,
             conversations={SOURCE: {"id": SOURCE, "name": "engineering", "type": "Public Channel",
@@ -27,8 +27,7 @@ class CreatorlessChannels(unittest.TestCase):
         self.client.regular, self.client.saved_posts = list(channels), list(posts)
         bind_channels(self.client, archive, USERS, plans, TEAM)
         existing = scan_posts(self.client, WORKSPACE, plans)
-        verify_channel_workspaces(self.client, archive, USERS, plans, TEAM, existing, operator_id=OWNER,
-                                  created=created)
+        verify_channel_workspaces(self.client, archive, USERS, plans, TEAM, existing, operator_id=OWNER)
         return plans[SOURCE]
 
     def channel(self, name, identifier, creator=""):
@@ -60,33 +59,6 @@ class CreatorlessChannels(unittest.TestCase):
         plan = self.plan(self.channel("engineering", "a"), self.channel(SCOPED, "b"),
                          posts=[post(target="b" * 26)])
         self.assertEqual(plan["target_id"], "b" * 26)
-
-    def recorded(self, **changes):
-        row = {"source_id": SOURCE, "team": TEAM["name"], "name": "engineering", "type": "O", "job_created_at": 100}
-        return [{**row, **changes}]
-
-    def test_a_channel_an_earlier_run_of_this_archive_created_is_adopted_without_a_post(self):
-        plan = self.plan({**self.channel("engineering", "a"), "create_at": 200}, created=self.recorded())
-        self.assertEqual(plan["target_id"], "a" * 26)
-
-    def test_a_channel_the_record_does_not_describe_is_not_adopted(self):
-        cases = (("older than the job", {"create_at": 50}, {}), ("another name", {}, {"name": "other"}),
-                 ("another team", {}, {"team": "other-team"}), ("another conversation", {}, {"source_id": "COTHER01"}),
-                 ("another kind", {}, {"type": "P"}), ("a member's channel", {"creator_id": "m" * 26}, {}))
-        for label, channel, row in cases:
-            with self.subTest(label):
-                plan = self.plan({**self.channel("engineering", "a"), "create_at": 200, **channel},
-                                 created=self.recorded(**row))
-                self.assertNotIn("target_id", plan)
-                self.assertEqual(plan["name"], SCOPED)
-
-    def test_the_scoped_channel_a_run_created_is_found_again_instead_of_refused(self):
-        taken = {**self.channel("engineering", "z", creator="m" * 26), "purpose": "an ordinary channel"}
-        scoped = {**self.channel(SCOPED, "b"), "create_at": 200}
-        plan = self.plan(taken, scoped, created=self.recorded(name=SCOPED))
-        self.assertEqual(plan["target_id"], "b" * 26)
-        with self.assertRaises(MigrationError):
-            self.plan(taken, scoped)
 
     def test_a_channel_the_importing_administrator_made_still_needs_no_post(self):
         plan = self.plan(self.channel("engineering", "a", creator=OWNER))
