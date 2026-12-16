@@ -294,11 +294,16 @@ class WizardNoticeTests(unittest.TestCase):
         with self.fixture.changed:
             self.fixture.job_override = {"result": {
                 "plan_digest": "private", "identity_map": {},
-                "private_channel_additions": [{"channel_id": "CPRIV01", "channel_name": "launch",
-                                               "target_channel_id": "c" * 26, "usernames": ["danny", "sergey"]}]}}
+                "private_channel_additions": [
+                    {"channel_id": "CPRIV01", "channel_name": "launch", "target_channel_id": "c" * 26,
+                     "usernames": ["danny", "sergey"]},
+                    {"channel_id": "CPRIV02", "channel_name": "ops", "target_channel_id": "d" * 26,
+                     "usernames": ["danny"]}]}}
         self.browser("wait", "--fn", 'document.getElementById("private-confirm").hidden===false')
         self.assertIn("#launch \u2190 danny, sergey", self.browser("get", "text", "#private-confirm-list"))
-        self.assertIn("2 people", self.browser("get", "text", "#private-confirm-count"))
+        self.assertIn("#ops \u2190 danny", self.browser("get", "text", "#private-confirm-list"))
+        # danny is added to two channels: that is three additions but two people
+        self.assertIn("add 2 people to 2 private channels", self.browser("get", "text", "#private-confirm-count"))
         self.assertEqual(self.browser("eval", 'document.getElementById("identity-confirm").hidden'), "true")
         self.assertEqual(self.browser("eval", 'document.getElementById("execute-import").disabled'), "true")
         self.browser("click", "#confirm-private")

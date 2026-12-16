@@ -235,7 +235,7 @@ function renderPrivateConfirmation(result, preview) {
   }
   if (result.plan_digest!==renderedPrivateDigest) {
     $("confirm-private").checked=false;
-    const people=waiting.reduce((sum,item)=>sum+item.usernames.length,0);
+    const people=new Set(waiting.flatMap(item=>item.usernames)).size;
     $("private-confirm-count").textContent="The archive can be edited by anyone who handled the file. Import will add "+
       people+(people===1?" person":" people")+" to "+(waiting.length===1?"a private channel that already exists":
       waiting.length+" private channels that already exist")+"; they will be able to read everything in "+
