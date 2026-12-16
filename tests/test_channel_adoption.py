@@ -257,6 +257,25 @@ class ChannelAdoption(unittest.TestCase):
         with patch.object(importer, "_execute", side_effect=Passed), self.assertRaises(Passed):
             self.run_import(server, True, expected_plan_digest=plan["plan_digest"])
 
+    def test_a_plain_channel_the_administrator_made_does_not_win_over_the_scoped_one_that_holds_the_history(self):
+        server = Server(self.fixture.targets())
+        # The administrator once made an ordinary channel, so the first import used the scoped one ...
+        plain = server.add_channel("launch", "an ordinary channel", creator="operator")
+        history = server.add_channel(scoped("CPUB001"), MARKER + "CPUB001")
+        server.add_post(history, "CPUB001", "1700000010.000001")
+        plain["purpose"] = MARKER + "CPUB001"  # ... and later a member wrote the marker into its purpose.
+        plan = self.run_import(server, False)
+        row = self.channel_plans(plan)["CPUB001"]
+        self.assertEqual((row["name"], row["target_id"]), (scoped("CPUB001"), history["id"]))
+        self.assertEqual(plan["existing_messages"], 1)
+
+    def test_the_plain_channel_the_administrator_made_is_used_when_the_scoped_one_holds_nothing(self):
+        server = Server(self.fixture.targets())
+        plain = server.add_channel("launch", MARKER + "CPUB001", creator="operator")
+        server.add_channel(scoped("CPUB001"), MARKER + "CPUB001")  # an earlier run's leftover: no post of this archive
+        row = self.channel_plans(self.run_import(server, False))["CPUB001"]
+        self.assertEqual((row["name"], row["target_id"]), ("launch", plain["id"]))
+
     def test_a_member_posting_in_a_channel_the_import_uses_does_not_change_the_plan_digest(self):
         server = Server(self.fixture.targets())
         channels = [server.add_channel(name, MARKER + source, creator="operator") for source, name, _ in CONVERSATIONS]

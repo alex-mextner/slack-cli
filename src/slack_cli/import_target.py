@@ -80,10 +80,12 @@ def _creator_vouches(creator, operator_id, receives_posts):
     return creator == operator_id if creator else not receives_posts
 
 
+def _scoped_name(plan):
+    return ("slack-" + plan["workspace_id"].lower() + "-" + plan["source_id"].lower())[:64]
+
+
 def _scoped_channel(plan, regular, team):
-    plan["name"] = (
-        "slack-" + plan["workspace_id"].lower() + "-" + plan["source_id"].lower()
-    )[:64]
+    plan["name"] = _scoped_name(plan)
     target = _channel_named(plan, regular, team, plan["name"])
     require(
         not target or _marks(target, plan["purpose"]),
@@ -139,6 +141,10 @@ def _workspace_channel_proofs(archive, posts):
     return proven
 
 
+def _proved_by_posts(plan, proven):
+    return (plan["source_id"], plan.get("target_id")) in proven
+
+
 def _vouched(plan, proven, operator_id, receiving):
     """What a purpose marker needs besides itself before its channel may be adopted.
 
@@ -146,7 +152,7 @@ def _vouched(plan, proven, operator_id, receiving):
     can give a post), or a channel no member made, see _creator_vouches. The legacy marker does
     not name the workspace, so only the posts can say which workspace it was.
     """
-    if (plan["source_id"], plan.get("target_id")) in proven:
+    if _proved_by_posts(plan, proven):
         return True
     creator = plan.get("destination_creator", "")
     return not plan.get("legacy_marker") and _creator_vouches(creator, operator_id, plan["source_id"] in receiving)
@@ -164,10 +170,22 @@ def _holds_archive_post(client, archive, source_id, channel):
     return False
 
 
-def _found_again_vouched(client, archive, plan, target, operator_id, receiving):
-    creator = target.get("creator_id", "")
-    return (_creator_vouches(creator, operator_id, plan["source_id"] in receiving)
-            or _holds_archive_post(client, archive, plan["source_id"], target))
+def _scoped_history(client, archive, plan, regular, team):
+    """The scoped channel, when it carries this archive's marker and holds a post of this archive: the history is there.
+
+    A plain channel that only its creator vouches for may be an ordinary one the importing administrator made, to which
+    a member copied the marker after the history had gone to the scoped one. The history decides, not that channel.
+    """
+    channel = _channel_named(plan, regular, team, _scoped_name(plan))
+    if channel is None or channel["id"] == plan["target_id"] or not _marks(channel, plan["purpose"]):
+        return None
+    return channel if _holds_archive_post(client, archive, plan["source_id"], channel) else None
+
+
+def _scoped_vouched(plan, target, history, operator_id, receiving):
+    """Whether the scoped channel may be used: the history is in it, or no member made it, see _creator_vouches."""
+    return target is not None and (
+        history is not None or _creator_vouches(target.get("creator_id", ""), operator_id, plan["source_id"] in receiving))
 
 
 def _leftover(channel_id, name, creator, archived):
@@ -211,20 +229,24 @@ def verify_channel_workspaces(client, archive, users, plans, team, posts, operat
     for plan in plans.values():
         if not plan.get("needs_workspace_proof"):
             continue
-        if _vouched(plan, proven, operator_id, receiving):
+        if _proved_by_posts(plan, proven):
+            _adopt(plan)
+            continue
+        if regular is None:
+            regular = client.channels()
+        # The scoped channel comes first, and its posts were not scanned: they say where the history is.
+        history = _scoped_history(client, archive, plan, regular, team)
+        if history is None and _vouched(plan, proven, operator_id, receiving):
             _adopt(plan)
             continue
         require(not plan.get("legacy_name_candidate"),
                 "legacy_channel_workspace_unverified", channel_id=plan["source_id"])
         plan.pop("needs_workspace_proof", None)
-        if regular is None:
-            regular = client.channels()
         found = _found_leftover(plan)
         plan.pop("target_id", None)
         plan["legacy_namespace_fallback"] = True
         target = _scoped_channel(plan, regular, team)
-        # The scoped channel comes first, and its posts were not scanned: its creator or its posts must vouch.
-        if target is not None and _found_again_vouched(client, archive, plan, target, operator_id, receiving):
+        if _scoped_vouched(plan, target, history, operator_id, receiving):
             _bind_target(client, plan, target, users)
         else:
             blocked.extend(_blocking_channels(found, target))
