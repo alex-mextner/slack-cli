@@ -232,6 +232,12 @@ class Mattermost:
 
         return upload(self, path, checkpoint, progress, binding)
 
+    def _public_download(self, path, headers):
+        try:
+            return self.opener.open(Request(self.origin + "/api/v4" + path, headers=headers), timeout=120)
+        except HTTPError as error:
+            raise MigrationError("attachment_download_failed", status=error.code) from None
+
     def binary_digest(self, path, expected_size):
         headers = {"User-Agent": "glide-slack-cli/0.2.0"}
         if self.token:
@@ -248,8 +254,7 @@ class Mattermost:
                     status=response.status,
                 )
             else:
-                request = Request(self.origin + "/api/v4" + path, headers=headers)
-                response = self.opener.open(request, timeout=120)
+                response = self._public_download(path, headers)
             with response:
                 digest, size = hashlib.sha256(), 0
                 for block in iter(lambda: response.read(1024 * 1024), b""):
