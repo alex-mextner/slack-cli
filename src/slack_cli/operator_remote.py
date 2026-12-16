@@ -12,14 +12,22 @@ import subprocess
 import time
 
 from .migration_common import require, reviewed_plan_digest, MigrationError
-from .mm_api import Mattermost
+from .mm_api import MAINTENANCE_WAIT, Mattermost
 from .operator_credentials import encode_credential
 from .transfer import destination, ssh_prefix, _stop_process
 from .wizard_jobs import safe_text, public_value
 
 MAX_OUTPUT = 8 * 1024 * 1024
 MAX_DIAGNOSTIC = 32768
-REMOTE_LAUNCH = r"""if command -v slack-cli >/dev/null 2>&1; then exec slack-cli "$@"; fi
+# The client waits longer than the longest wait of the maintenance import it started, plus the
+# backup before it and the restore after it; giving up earlier would report a timeout for a
+# server that is still working and lose its receipt.
+OPERATOR_TIMEOUT = MAINTENANCE_WAIT + 3600
+REMOTE_LAUNCH = r"""if [ "$(id -u)" != 0 ]; then
+    printf '%s\n' 'slack-cli: the managed server import runs as root and this route cannot use sudo. Connect with --ssh-user root, or run the printed sudo command on the server itself.' >&2
+    exit 126
+fi
+if command -v slack-cli >/dev/null 2>&1; then exec slack-cli "$@"; fi
 if [ -x "$HOME/.local/bin/slack-cli" ]; then exec "$HOME/.local/bin/slack-cli" "$@"; fi
 printf '%s\n' 'slack-cli: install the portable bundle for this SSH account, or select --remote-executable.' >&2
 exit 127
@@ -133,7 +141,7 @@ def _verify_profile(credential):
 def import_remote(archive, *, credential, host, user="", port=None, team="glide-vc",
                   execute=False, executable="slack-cli", identity_map=None, state_dir=None,
                   allow_missing_attachments=False, expected_plan_digest=None,
-                  confirm_identity_matches=False, progress=None, timeout=14400):
+                  confirm_identity_matches=False, progress=None, timeout=OPERATOR_TIMEOUT):
     require(shutil.which("ssh"), "operator_ssh_required")
     packet = bytearray(encode_credential(credential))
     try:

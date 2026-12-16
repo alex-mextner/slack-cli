@@ -8,7 +8,7 @@ GENERIC = (
 FRIENDLY = {
     # Server operator
     "offline_group_requires_server": "This group exceeds Mattermost's eight-person native group limit. Use import or server-import to preview a private channel with the exact original members.",
-    "server_operator_root_required": "Run sudo \"$HOME/.local/bin/slack-cli\" server-import ARCHIVE on the managed ChatApp server; ordinary exports need no administrator privileges.",
+    "server_operator_root_required": "The managed server import runs as root on the ChatApp server: run sudo \"$HOME/.local/bin/slack-cli\" server-import ARCHIVE there, or reach it over SSH as root (--ssh-user root). Ordinary exports need no administrator privileges.",
     "server_import_busy": "Another operator import is using ChatApp. Wait for its receipt and service restoration before retrying.",
     "operator_archive_changed": "The source archive changed during staging or validation. Copy a stable archive and retry.",
     "operator_staging_disk_headroom": "There is not enough free space in the private server runtime directory to stage this archive.",
