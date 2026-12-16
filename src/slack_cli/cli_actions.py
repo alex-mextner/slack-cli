@@ -113,9 +113,16 @@ def import_command(ns, log):
     result = import_archive(ns.archive, ns.server, credential["access_token"], execute=True,
                             expected_plan_digest=ns.plan_digest,
                             confirm_identity_matches=ns.confirm_identity_matches,
-                            confirm_private_additions=ns.confirm_private_channel_additions, **settings)
+                            confirm_private_additions=ns.confirm_private_channel_additions,
+                            confirm_channel_adoption=_adoption(ns), **settings)
     output(result)
     return 0
+
+
+def _adoption(ns):
+    """The channels the person confirmed: all of them, the IDs named, or nothing."""
+    value = ns.confirm_channel_adoption
+    return value if value in (None, "all") else [part for part in value.split(",") if part]
 
 
 def _count(number, one, many):
@@ -126,6 +133,7 @@ def _flags_still_needed(preview, ns):
     """What the reviewed plan needs besides its digest and the command did not already carry."""
     matches = len(preview.get("unconfirmed_identity_matches") or [])
     additions = sum(len(row["usernames"]) for row in preview.get("private_channel_additions") or [])
+    channels = [row["target_channel_id"] for row in preview.get("adoption_candidates") or []]
     missing = preview.get("missing_attachments") or 0
     wanted = (
         (matches and not ns.confirm_identity_matches,
@@ -133,6 +141,9 @@ def _flags_still_needed(preview, ns):
         (additions and not ns.confirm_private_channel_additions,
          "--confirm-private-channel-additions (after checking the " + _count(additions, "addition", "additions")
          + " listed above)"),
+        (channels and not ns.confirm_channel_adoption,
+         "--confirm-channel-adoption " + ",".join(channels) + " (after checking the "
+         + _count(len(channels), "channel", "channels") + " listed above)"),
         (missing and not ns.allow_missing_attachments,
          "--allow-missing-attachments (" + _count(missing, "file", "files") + " unavailable)"),
     )
@@ -152,7 +163,8 @@ def server_import_command(ns, log):
                 "allow_missing_attachments": ns.allow_missing_attachments,
                 "expected_plan_digest": ns.plan_digest,
                 "confirm_identity_matches": ns.confirm_identity_matches,
-                "confirm_private_additions": ns.confirm_private_channel_additions}
+                "confirm_private_additions": ns.confirm_private_channel_additions,
+                "confirm_channel_adoption": _adoption(ns)}
     if ns.ssh_host:
         from .operator_remote import import_remote
         profile = auth.ensure("mattermost", origin=ns.server, browser=False)

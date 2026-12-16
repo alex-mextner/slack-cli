@@ -15,7 +15,8 @@ import tempfile
 import threading
 import time
 from .importer import (
-    import_archive, refuse_live_import_job, require_confirmed_identities, require_confirmed_private_additions)
+    import_archive, refuse_live_import_job, require_confirmed_adoptions, require_confirmed_identities,
+    require_confirmed_private_additions)
 from .migration_common import require, private_directory, reviewed_plan_digest, save_json, MigrationError
 from .mmctl_compat import binary_identity
 from .mm_api import Mattermost
@@ -323,7 +324,7 @@ def _preflight(
 def _execute_server(
     archive, team, upstream, client, progress, identity_map, state_dir, allow_missing, target_version,
     *, plan_digest=None, confirm_identity_matches=False, confirm_private_additions=False,
-    before_stop=None,
+    confirm_channel_adoption=None, before_stop=None,
 ):
     source = Path(archive)
     require(
@@ -335,7 +336,8 @@ def _execute_server(
     return _run(source, team, progress, identity_map, upstream, base, account,
                 allow_missing, access_token=client.token, target_version=target_version,
                 plan_digest=plan_digest, confirm_identity_matches=confirm_identity_matches,
-                confirm_private_additions=confirm_private_additions, before_stop=before_stop)
+                confirm_private_additions=confirm_private_additions,
+                confirm_channel_adoption=confirm_channel_adoption, before_stop=before_stop)
 
 
 def _identity_mapping(value):
@@ -350,7 +352,7 @@ def _identity_mapping(value):
 def _staged_import(staged, team, execute, progress, identity_map, state_dir,
                    allow_missing, operator_credential, account, *,
                    expected_plan_digest=None, confirm_identity_matches=False,
-                   confirm_private_additions=False):
+                   confirm_private_additions=False, confirm_channel_adoption=None):
     upstream = _runtime()
     session = _operator_session(operator_credential, progress)
     with session as client:
@@ -369,6 +371,7 @@ def _staged_import(staged, team, execute, progress, identity_map, state_dir,
         require(preview["plan_digest"] == expected_plan_digest, "import_plan_changed")
         require_confirmed_identities(preview, confirm_identity_matches)
         require_confirmed_private_additions(preview, confirm_private_additions)
+        require_confirmed_adoptions(preview, confirm_channel_adoption)
         # Stopping ChatApp ends whatever import job the live service is running; refuse while one is,
         # now to fail early and again immediately before the stop, since preparing the native client
         # can take minutes and another administrator's import does not take the service lock.
@@ -378,6 +381,7 @@ def _staged_import(staged, team, execute, progress, identity_map, state_dir,
                                plan_digest=preview["plan_digest"],
                                confirm_identity_matches=confirm_identity_matches,
                                confirm_private_additions=confirm_private_additions,
+                               confirm_channel_adoption=confirm_channel_adoption,
                                before_stop=lambda: refuse_live_import_job(client))
 
 
@@ -393,6 +397,7 @@ def server_import(
     expected_plan_digest=None,
     confirm_identity_matches=False,
     confirm_private_additions=False,
+    confirm_channel_adoption=None,
 ):
     require(
         os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() == 0,
@@ -410,7 +415,8 @@ def server_import(
                                   allow_missing_attachments, operator_credential, account,
                                   expected_plan_digest=expected_plan_digest,
                                   confirm_identity_matches=confirm_identity_matches,
-                                  confirm_private_additions=confirm_private_additions)
+                                  confirm_private_additions=confirm_private_additions,
+                                  confirm_channel_adoption=confirm_channel_adoption)
 
 
 def _root_owned_read_only(status):
@@ -469,7 +475,8 @@ def _native_client(workspace, version, progress, upstream=None):
 
 def _import_in_maintenance(source, team, progress, identity_map, upstream, workspace, account,
                            native_client, allow_missing_attachments, access_token, plan_digest,
-                           confirm_identity_matches, confirm_private_additions, original, before_stop=None):
+                           confirm_identity_matches, confirm_private_additions, original, before_stop=None,
+                           confirm_channel_adoption=None):
     with _maintenance(progress, before_stop) as backup:
         with _server(upstream, json.loads(original), workspace, account) as local_socket:
             receipt = isolated(account, lambda report: import_archive(
@@ -487,6 +494,7 @@ def _import_in_maintenance(source, team, progress, identity_map, upstream, works
                 expected_plan_digest=plan_digest,
                 confirm_identity_matches=confirm_identity_matches,
                 confirm_private_additions=confirm_private_additions,
+                confirm_channel_adoption=confirm_channel_adoption,
             ), progress)
         require(CONFIG.read_bytes() == original, "declared_config_changed")
         receipt.update(backup=backup, public_config_unchanged=True, local_file_limit=LIMIT)
@@ -538,6 +546,7 @@ def _run(
     plan_digest=None,
     confirm_identity_matches=False,
     confirm_private_additions=False,
+    confirm_channel_adoption=None,
     before_stop=None,
 ):
     with _as_user(account):
@@ -550,7 +559,7 @@ def _run(
         receipt = _import_in_maintenance(
             source, team, progress, identity_map, upstream, workspace, account, native_client,
             allow_missing_attachments, access_token, plan_digest, confirm_identity_matches,
-            confirm_private_additions, original, before_stop)
+            confirm_private_additions, original, before_stop, confirm_channel_adoption=confirm_channel_adoption)
     except BaseException as error:
         _failure_receipt(workspace, account, error)
         raise

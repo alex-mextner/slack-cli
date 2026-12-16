@@ -117,6 +117,32 @@ class WizardJobTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.jobs.start("import",{})
 
+    def adoption_preview(self):
+        self.jobs.job["result"]={"status":"preview","plan_digest":"reviewed-plan","adoption_candidates":[
+            {"target_channel_id":"c"*26,"channel_name":"launch"},{"target_channel_id":"d"*26,"channel_name":"ops"}]}
+
+    def test_channels_the_import_would_use_on_a_guess_must_be_checked_before_import(self):
+        self.adoption_preview()
+        for given in ({},{"confirm_channel_adoption":[]},{"confirm_channel_adoption":["c"*26]},
+                      {"confirm_channel_adoption":["c"*26,"d"*26,"e"*26]},{"confirm_identity_matches":True}):
+            with self.subTest(given=given):
+                with self.assertRaisesRegex(ValueError,"existing channels"):
+                    self.jobs.start("import",given)
+        for bad in ("yes",[1],["not an id"],["c"*26]*101):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.jobs.start("import",{"confirm_channel_adoption":bad})
+        self.assertEqual(self.jobs.snapshot()["job"]["status"],"preview")
+
+    def test_the_checked_channels_are_passed_on_for_that_start_only(self):
+        self.adoption_preview()
+        run=self.start_import({"confirm_channel_adoption":["d"*26,"c"*26]})
+        self.assertEqual(sorted(run.call_args.kwargs["confirm_channel_adoption"]),["c"*26,"d"*26])
+        self.assertNotIn("confirm_channel_adoption",self.jobs.parameters)
+        self.assertNotIn("confirm_channel_adoption",(self.jobs.root/"last-job.json").read_text())
+        self.adoption_preview()
+        with self.assertRaises(ValueError):
+            self.jobs.start("import",{})
+
     def test_a_preview_without_such_matches_imports_without_the_check(self):
         run=self.start_import({})
         self.assertFalse(run.call_args.kwargs["confirm_identity_matches"])

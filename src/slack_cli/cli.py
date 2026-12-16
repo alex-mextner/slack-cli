@@ -82,6 +82,8 @@ def _approval_arguments(parser, action):
                         help="confirm the authors the preview lists as matched to existing accounts only by the email the archive claims")
     parser.add_argument("--confirm-private-channel-additions", action="store_true",
                         help="confirm the people the preview lists as added to private channels that already exist")
+    parser.add_argument("--confirm-channel-adoption", metavar="ID,...|all",
+                        help="confirm the existing channels the preview lists in adoption_candidates: their channel IDs, comma separated, or all")
 
 
 def _import_parsers(commands):

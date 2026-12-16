@@ -119,7 +119,7 @@ class OperatorStagingTests(unittest.TestCase):
             identities.write_text('{"UONE":"changed-user"}')
             return {"archive_sha256": hashlib.sha256(original).hexdigest(), "target_version":"12.1.1",
                     "plan_digest": "e" * 64, "unconfirmed_identity_matches": [],
-                    "private_channel_additions": []}
+                    "private_channel_additions": [], "adoption_candidates": []}
         def execute(archive, team, upstream, api, progress, mapping, state, missing, version, **approval):
             self.assertFalse(drop.dropped)
             self.assertEqual(Path(archive).read_bytes(), original)

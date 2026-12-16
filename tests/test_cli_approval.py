@@ -94,6 +94,22 @@ class ImportCommand(unittest.TestCase):
         plain = self.run_import("--plan-digest", DIGEST, preview={"status": "complete"})
         self.assertFalse(plain.calls[0].kwargs["confirm_private_additions"])
 
+    def test_channel_adoption_is_confirmed_by_the_ids_named_or_all(self):
+        ids = "c" * 26 + "," + "d" * 26
+        for given, expected in ((ids, ["c" * 26, "d" * 26]), ("all", "all"), (None, None)):
+            with self.subTest(given=given):
+                arguments = ("--confirm-channel-adoption", given) if given else ()
+                result = self.run_import("--plan-digest", DIGEST, *arguments, preview={"status": "complete"})
+                self.assertEqual(result.calls[0].kwargs["confirm_channel_adoption"], expected)
+
+    def test_the_hint_names_the_channels_to_confirm(self):
+        listed = [{"target_channel_id": "d" * 26}, {"target_channel_id": "c" * 26}]
+        errors = self.run_import(preview={**PREVIEW, "adoption_candidates": listed}).errors
+        self.assertIn("--confirm-channel-adoption " + "d" * 26 + "," + "c" * 26 + " (after checking the 2 channels listed above)",
+                      errors)
+        carried = self.run_import("--confirm-channel-adoption", "all", preview={**PREVIEW, "adoption_candidates": listed}).errors
+        self.assertNotIn("--confirm-channel-adoption " + "d", carried)
+
     def test_a_malformed_digest_is_refused_before_any_work(self):
         for value in ("abc", "A" * 64, ""):
             with self.subTest(value=value):
@@ -152,6 +168,25 @@ class ServerImportCommand(unittest.TestCase):
                 options = getattr(result, route).call_args.kwargs
                 self.assertEqual((options["confirm_private_additions"], options["confirm_identity_matches"]),
                                  (True, False))
+
+    def test_the_channel_confirmation_reaches_both_routes_and_the_remote_command_line(self):
+        ids = "c" * 26 + "," + "d" * 26
+        for extra, route in (((), "local"), (("--ssh-host", "operator-host"), "remote")):
+            with self.subTest(route=route):
+                result = self.run_server_import(*extra, "--execute", "--plan-digest", DIGEST, "--confirm-channel-adoption", ids,
+                                                result={"status": "complete"})
+                self.assertEqual(getattr(result, route).call_args.kwargs["confirm_channel_adoption"], ["c" * 26, "d" * 26])
+        from slack_cli.operator_remote import remote_command
+        command = remote_command("/srv/private/archive.zip", host="operator-host", execute=True, expected_plan_digest=DIGEST,
+                                 confirm_channel_adoption=["c" * 26, "d" * 26])[-1]
+        self.assertIn("--confirm-channel-adoption " + ids, command)
+        self.assertIn("--confirm-channel-adoption all", remote_command(
+            "/srv/private/archive.zip", host="operator-host", execute=True, expected_plan_digest=DIGEST,
+            confirm_channel_adoption="all")[-1])
+        for bad in (["not an id"], ["c" * 26 + "; rm -rf /"], [], 5):
+            with self.subTest(bad=bad), self.assertRaises(MigrationError):
+                remote_command("/srv/private/archive.zip", host="operator-host", execute=True, expected_plan_digest=DIGEST,
+                               confirm_channel_adoption=bad or [""])
 
     def test_the_remote_command_line_carries_the_additions_confirmation(self):
         from slack_cli.operator_remote import remote_command

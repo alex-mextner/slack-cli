@@ -200,6 +200,40 @@ def verify_channel_workspaces(client, archive, users, plans, team, posts, operat
     return changed
 
 
+def _why_not_vouched(plan):
+    who = "was created by another account" if plan.get("destination_creator") else "has no recorded creator (an import made it)"
+    return "it " + who + " and holds no post of this archive"
+
+
+def adoption_candidates(archive, plans, posts, operator_id=None):
+    """The existing channels the plan would use that nothing vouches for, for a person to confirm.
+
+    A channel found by the import's marker is adopted by itself only when something shows it is this
+    archive's, see _vouched. The rest are not guessed at and not silently replaced by a second
+    channel. They include the leftovers of an interrupted import, which look exactly like a stranger's
+    channel because a purpose is written by whoever made the channel. Each is listed with what the
+    destination says about it and stays the plan's target, and nothing is imported until a person
+    confirms exactly these channels. The older marker names no workspace, so those channels keep the
+    rules of verify_channel_workspaces.
+    """
+    proven = _workspace_channel_proofs(archive, posts)
+    receiving = {channel for channel, _ in archive.messages}
+    result = []
+    for plan in plans.values():
+        if not plan.get("needs_workspace_proof") or plan.get("legacy_marker"):
+            continue
+        if _vouched(plan, proven, operator_id, receiving):
+            continue
+        plan.pop("needs_workspace_proof")
+        plan["adoption_candidate"] = True
+        result.append({
+            "target_channel_id": plan["target_id"], "channel_name": plan["name"], "team": plan["team"],
+            "kind": "private" if plan["type"] == "P" else "public", "source_id": plan["source_id"],
+            "creator_id": plan.get("destination_creator", ""), "create_at": plan.get("destination_created_at", 0),
+            "post_count": plan.get("destination_posts", 0), "reason": _why_not_vouched(plan)})
+    return sorted(result, key=lambda row: row["target_channel_id"])
+
+
 def _bind_target(client, plan, target, users):
     if not target:
         return
@@ -210,6 +244,7 @@ def _bind_target(client, plan, target, users):
     )
     plan["target_id"] = target["id"]
     plan["destination_creator"] = target.get("creator_id", "")
+    plan["destination_created_at"] = target.get("create_at", 0)
     if plan["type"] != "P":
         return
     allowed = {users[uid]["id"] for uid in plan["members"] if users[uid]["id"]}
@@ -266,11 +301,18 @@ def imported_key(post, workspace):
     return (channel, ts) if post.get("create_at") == created else None
 
 
+def _record_post_count(plans, cid, count):
+    for plan in plans.values():
+        if plan.get("target_id") == cid:
+            plan["destination_posts"] = count
+
+
 def scan_posts(client, workspace, plans, progress=None):
     result = {}
     targets = {p["target_id"] for p in plans.values() if p.get("target_id")}
     for index, cid in enumerate(sorted(targets)):
         _scan_progress(progress, index, len(targets), 0)
+        count = 0
         for count, post in enumerate(client.posts(cid), 1):
             if count % 1000 == 0:
                 _scan_progress(progress, index, len(targets), count)
@@ -285,6 +327,7 @@ def scan_posts(client, workspace, plans, progress=None):
                 source_ts=key[2],
             )
             result[key] = post
+        _record_post_count(plans, cid, count)
     return result
 
 

@@ -77,6 +77,13 @@ CHOICES = (
 )
 
 
+def _require_channel_ids(value):
+    """The channels the person ticked: a short list of Mattermost channel IDs, possibly empty."""
+    if not (isinstance(value, list) and len(value) <= 100
+            and all(isinstance(item, str) and re.fullmatch(r"[a-z0-9]{26}", item) for item in value)):
+        raise ValueError("Choose which of the listed channels you checked.")
+
+
 def safe_error_details(exc):
     details = getattr(exc, "details", {})
     if not isinstance(details, dict):
@@ -152,6 +159,7 @@ class MigrationJobs:
             # A confirmation applies to this start only; it is never remembered.
             confirmed = parameters.pop("confirm_identity_matches", False)
             private = parameters.pop("confirm_private_additions", False)
+            adopted = parameters.pop("confirm_channel_adoption", [])
             self.parameters = parameters
             self.cancelled.clear()
             self._new_log(kind)
@@ -161,7 +169,7 @@ class MigrationJobs:
             if kind == "handoff":
                 self.job["operator_plan"] = operator_plan
             self._persist()
-            self.worker = threading.Thread(target=self._run, args=(kind, parameters, confirmed, private),
+            self.worker = threading.Thread(target=self._run, args=(kind, parameters, confirmed, private, adopted),
                                            name="slack-cli-migration", daemon=True)
             self.worker.start()
 
@@ -180,7 +188,8 @@ class MigrationJobs:
 
     def _parameters(self, values):
         allowed = ("workspace", "scope", "output", "server_url", "team", "archive", "source", "identity_map",
-                   "allow_missing_attachments", "confirm_identity_matches", "confirm_private_additions", "ssh_host", "ssh_user",
+                   "allow_missing_attachments", "confirm_identity_matches", "confirm_private_additions",
+                   "confirm_channel_adoption", "ssh_host", "ssh_user",
                    "ssh_port", "ssh_directory")
         result = dict(self.parameters)
         result.update({key: values[key] for key in allowed if key in values})
@@ -191,6 +200,7 @@ class MigrationJobs:
         for key, question in CHOICES:
             if type(result.get(key, False)) is not bool:
                 raise ValueError(question)
+        _require_channel_ids(result.get("confirm_channel_adoption", []))
         for key in ("output", "archive"):
             if result.get(key):
                 result[key] = str(Path(result[key]).expanduser().absolute())
@@ -211,6 +221,9 @@ class MigrationJobs:
             raise ValueError("The import settings changed. Prepare a fresh preview first.")
         if result.get("unconfirmed_identity_matches") and parameters.get("confirm_identity_matches") is not True:
             raise ValueError("Check the accounts matched by the archive's email before importing.")
+        waiting = sorted(row["target_channel_id"] for row in result.get("adoption_candidates") or [])
+        if waiting and sorted(set(parameters.get("confirm_channel_adoption") or [])) != waiting:
+            raise ValueError("Check the existing channels the import would use before importing.")
         if result.get("private_channel_additions") and parameters.get("confirm_private_additions") is not True:
             raise ValueError("Check the people who will be added to private channels that already exist before importing.")
 
@@ -233,7 +246,7 @@ class MigrationJobs:
             self._persist()
             self._log(cleaned)
 
-    def _run(self, kind, parameters, confirmed=False, private=False):
+    def _run(self, kind, parameters, confirmed=False, private=False, adopted=()):
         try:
             if kind == "handoff":
                 self._transfer(parameters)
@@ -244,7 +257,7 @@ class MigrationJobs:
                 if kind == "export":
                     self._finish_export(archive)
                     return
-            self._import(kind == "import", self.parameters, confirmed, private)
+            self._import(kind == "import", self.parameters, confirmed, private, adopted)
         except Exception as exc:
             self._failed(exc)
 
@@ -275,7 +288,7 @@ class MigrationJobs:
             self._persist()
             self._log({"stage": "exported", "status": status, "messages": summary["messages"]})
 
-    def _import(self, execute, parameters, confirmed=False, private=False):
+    def _import(self, execute, parameters, confirmed=False, private=False, adopted=()):
         from .archive_input import inspect_archive
         from .importer import import_archive
         archive = Path(parameters["archive"])
@@ -290,7 +303,8 @@ class MigrationJobs:
                                 allow_missing_attachments=parameters.get("allow_missing_attachments", False),
                                 expected_plan_digest=parameters.get("expected_plan_digest") if execute else None,
                                 confirm_identity_matches=confirmed and execute,
-                                confirm_private_additions=private and execute)
+                                confirm_private_additions=private and execute,
+                                confirm_channel_adoption=list(adopted) if execute else None)
         if result.get("source_updates") and not result.get("server_command"):
             result["server_command"] = server_import_command(archive, parameters["team"])
         with self.lock:
