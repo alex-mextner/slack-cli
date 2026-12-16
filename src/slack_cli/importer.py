@@ -159,7 +159,8 @@ class ImportSession:
             "messages_to_import": len(self.selected),
             "conversations": len(self.channels),
             "new_disabled_accounts": [
-                {k: u[k] for k in ("slack_id", "username", "email", "kind")}
+                {**{k: u[k] for k in ("slack_id", "username", "email", "kind")},
+                 "archive_email": u.get("source_email", "")}
                 for u in self.users.values()
                 if u["new"]
             ],

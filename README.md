@@ -43,7 +43,7 @@ Slack can withhold deleted files, externally hosted files, history outside accou
 
 ## Import into Mattermost
 
-Sign in, preview the plan, and confirm it in the setup window. Existing users are matched through reviewed mappings. An exact email match is only a proposal, because anyone who handled an archive can edit the emails in it: the preview lists every author matched to an existing active account only by the archive's email, and nothing is imported until you confirm those matches (the checkbox in the window, or `--confirm-identity-matches`) or name the accounts in an identity map. Missing authors become disabled historical accounts; existing account passwords, roles, authentication methods and locale are not rewritten.
+Sign in, preview the plan, and confirm it in the setup window. Existing users are matched through reviewed mappings. An exact email match is only a proposal, because anyone who handled an archive can edit the emails in it: the preview lists every author matched to an existing active account only by the archive's email, and nothing is imported until you confirm those matches (the checkbox in the window, or `--confirm-identity-matches`) or name the accounts in an identity map. Missing authors become disabled historical accounts with a placeholder address (`<id>.<workspace>@slack-import.invalid`), never their real email, so signing up later with that address is not blocked; the address the archive gives is listed in the preview as `archive_email`; existing account passwords, roles, authentication methods and locale are not rewritten.
 
 ```sh
 slack-cli login mattermost --server https://chat.glide.vc

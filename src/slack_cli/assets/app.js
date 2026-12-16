@@ -292,7 +292,7 @@ function renderPreview(job) {
   renderFallbacks(result,preview);
   renderMemberships(result,preview);
   $("missing-files-choice").hidden=!preview||operator||!missing;
-  $("review-accounts").textContent="New archive profiles (sign-in disabled): "+(result.new_disabled_accounts||[]).length+
+  $("review-accounts").textContent="New archive profiles (sign-in disabled, placeholder address): "+(result.new_disabled_accounts||[]).length+
     ". Messages already imported: "+(result.existing_messages||0)+"."+
     ((result.archived_channels||[]).length?" Archived channels (imported archived, no members added): "+result.archived_channels.length+".":"");
   renderIdentityReview(result,preview);

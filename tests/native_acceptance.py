@@ -385,8 +385,10 @@ def acceptance_with_client(root, log, client, owner, member):
     assert len(after) == 12 + PAGING_POSTS and third["verified_messages"] == 12 + PAGING_POSTS
     assert all(after[key]["id"] == post["id"] for key, post in before.items())
     historical = next(
-        user for user in client.users() if user["email"] == "history@example.test"
+        user for user in client.users() if user["username"] == "slack-uhistory"
     )
+    # The account the import creates never holds the person's real address.
+    assert historical["email"].endswith("@slack-import.invalid") and historical["email"] != "history@example.test"
     assert historical["delete_at"] > 0
     assert after[("CPUBLIC", "1700000000.000001")]["message"].endswith("native.bin")
     assert "edited with" in after[("CPUBLIC", "1700000000.000001")]["message"]

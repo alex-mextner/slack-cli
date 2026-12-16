@@ -38,6 +38,33 @@ def provenance(source_id=SOURCE, target_id=TARGET):
     }}
 
 
+class NewAccountsNeverTakeARealAddress(unittest.TestCase):
+    def resolved(self, person_email, existing=None):
+        source = archive()
+        source.users[SOURCE] = {"id": SOURCE, "kind": "human", "email": person_email}
+        return import_identity.resolve_identities(
+            source, targets("someone-else@slack-import.invalid") if existing is None else existing)
+
+    def test_the_account_is_created_with_a_placeholder_and_the_real_address_is_only_provenance(self):
+        person = self.resolved("person@example.test")[SOURCE]
+        self.assertTrue(person["new"])
+        self.assertEqual(person["email"], "uhistory.tfirst@slack-import.invalid")
+        self.assertEqual(person["source_email"], "person@example.test")
+
+    def test_a_person_without_an_address_and_a_bot_are_as_before(self):
+        self.assertEqual(self.resolved("")[SOURCE]["email"], "uhistory.tfirst@slack-import.invalid")
+        source = archive()
+        source.users[SOURCE] = {"id": SOURCE, "kind": "bot", "email": "bot@example.test"}
+        bot = import_identity.resolve_identities(source, targets("x@slack-import.invalid"))[SOURCE]
+        self.assertEqual((bot["email"], bot["source_email"]), ("uhistory.tfirst@slack-import.invalid", ""))
+
+    def test_an_account_that_already_has_the_address_is_still_matched_not_replaced(self):
+        existing = [{"id": "owner-target", "username": "owner", "email": "owner@example.invalid", "delete_at": 0},
+                    {"id": "person-target", "username": "person", "email": "person@example.test", "delete_at": 0}]
+        person = self.resolved("person@example.test", existing)[SOURCE]
+        self.assertEqual((person["new"], person["id"], person["basis"]), (False, "person-target", "archive_email"))
+
+
 class HistoricalIdentityCompatibility(unittest.TestCase):
     def test_foreign_workspace_scoped_account_is_not_reused(self):
         users = import_identity.resolve_identities(

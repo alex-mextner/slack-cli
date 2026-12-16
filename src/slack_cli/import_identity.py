@@ -169,9 +169,12 @@ def _new_identity(source, explicit, targets, workspace):
         "identity_username_collision",
     )
     kind = source.get("kind", "bot" if source.get("is_bot") else "human")
-    email = source.get("email") or source.get("profile", {}).get("email")
-    if kind != "human" or not email:
-        email = source["id"].lower() + "." + workspace.lower() + "@slack-import.invalid"
+    # The address the archive gives is a claim about a person who may have no account here yet.
+    # An account that held it would block their own sign-up ("email already exists"), so the
+    # account the import creates always carries a placeholder and the real address is kept only
+    # as provenance, in the preview.
+    source_email = source.get("email") or source.get("profile", {}).get("email") or ""
+    email = source["id"].lower() + "." + workspace.lower() + "@slack-import.invalid"
     require(
         not any(u.get("email", "").casefold() == email.casefold() for u in targets),
         "identity_email_collision",
@@ -191,6 +194,7 @@ def _new_identity(source, explicit, targets, workspace):
         "new": True,
         "disabled": True,
         "kind": kind,
+        "source_email": source_email if kind == "human" else "",
     }
 
 
