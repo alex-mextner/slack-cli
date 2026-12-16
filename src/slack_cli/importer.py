@@ -283,8 +283,20 @@ def _run_directory(base, source, client, me, team, plan_digest):
 
 
 def _existing_bundle(path):
-    prior = json.loads(path.with_name("bundle.json").read_text())
-    require(prior["sha256"] == digest_file(path), "native_bundle_changed")
+    """The bundle this run directory already built, or None when it has to be built again.
+
+    write_bundle publishes the zip first and the record is written after it, so an interrupt
+    or a full disk in between leaves a zip nobody described. That zip cannot be trusted and
+    is replaced; a zip that no longer matches a record that exists is another matter: it was
+    changed, and the run stops.
+    """
+    try:
+        prior = json.loads(path.with_name("bundle.json").read_text())
+        recorded = prior["sha256"]
+    except (OSError, ValueError, KeyError, TypeError):
+        path.unlink(missing_ok=True)
+        return None
+    require(recorded == digest_file(path), "native_bundle_changed")
     return prior
 
 
@@ -305,9 +317,8 @@ def _execute(session, me, run, binding, binary, allow_missing):
         server_version=session.config.get("Version"),
     )
     path = run / "mattermost-import.zip"
-    if path.exists():
-        bundle = _existing_bundle(path)
-    else:
+    bundle = _existing_bundle(path) if path.exists() else None
+    if bundle is None:
         _notify(
             session.progress, "bundle", "Preparing native posts and binary attachments"
         )
