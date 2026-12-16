@@ -108,7 +108,8 @@ class OperatorStagingTests(unittest.TestCase):
         identities.write_text('{"UONE":"original-user"}')
         config = self.root / "config.json"
         config.write_text("{}")
-        client = SimpleNamespace(origin="https://synthetic.invalid", token="synthetic-token")
+        client = SimpleNamespace(origin="https://synthetic.invalid", token="synthetic-token",
+                                 request=lambda *arguments: [])
         drop = IsolatedWorker()
         def preview(archive, team, upstream, api, progress, mapping, state, execute, missing):
             self.assertTrue(drop.dropped)

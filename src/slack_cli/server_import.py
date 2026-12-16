@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from .importer import import_archive, require_confirmed_identities
+from .importer import import_archive, refuse_live_import_job, require_confirmed_identities
 from .migration_common import require, private_directory, reviewed_plan_digest, save_json, MigrationError
 from .mmctl_compat import binary_identity
 from .mm_api import Mattermost
@@ -361,6 +361,8 @@ def _staged_import(staged, team, execute, progress, identity_map, state_dir,
         # maintenance window must still produce that same plan.
         require(preview["plan_digest"] == expected_plan_digest, "import_plan_changed")
         require_confirmed_identities(preview, confirm_identity_matches)
+        # Stopping ChatApp ends whatever import job the live service is running; refuse while one is.
+        refuse_live_import_job(client)
         return _execute_server(staged.path, team, upstream, client, progress, identity_map,
                                state_dir, allow_missing, preview["target_version"],
                                plan_digest=preview["plan_digest"],

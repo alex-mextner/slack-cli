@@ -38,6 +38,7 @@ from .mmctl import Mmctl, ensure_mmctl
 
 # A job in one of these states is still doing, or about to do, its import.
 ACTIVE_JOB = ("pending", "in_progress")
+IMPORT_JOBS = "/jobs/type/import_process?page=0&per_page=100"
 
 
 def _notify(progress, stage, message, **extra):
@@ -442,10 +443,22 @@ def _running_jobs(client, run, binding):
     # The isolated maintenance server is new, so a job its database remembers as in progress
     # belongs to a server that no longer exists; only the public service can have a live one.
     if not client.native_socket:
-        for job in client.request("GET", "/jobs/type/import_process?page=0&per_page=100"):
+        for job in client.request("GET", IMPORT_JOBS):
             if job.get("status") == "in_progress":
                 running.setdefault(job["id"], {"status": "in_progress"})
     return running
+
+
+def refuse_live_import_job(client):
+    """Refuse while the live service runs or has queued an import job, whoever started it.
+
+    The operator route stops ChatApp, which kills such a job half way. The check inside the
+    isolated maintenance server cannot see it (that server is new, so it skips the job list),
+    and the preview cannot either, so the operator asks the public service itself first.
+    """
+    for job in client.request("GET", IMPORT_JOBS):
+        if job.get("status") in ACTIVE_JOB:
+            raise MigrationError("native_import_in_progress", job_id=job["id"], status=job["status"])
 
 
 def _refuse_running_import(client, run, binding):

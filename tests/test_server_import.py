@@ -99,7 +99,7 @@ class ServerImportFailures(unittest.TestCase):
             service_lock=Mock(return_value=nullcontext(self.root)),
             staged_archive=Mock(return_value=nullcontext(staged)),
             _operator_session=Mock(return_value=nullcontext(
-                SimpleNamespace(origin="http://127.0.0.1:8065", token="synthetic"))),
+                SimpleNamespace(origin="http://127.0.0.1:8065", token="synthetic", request=lambda *arguments: []))),
             import_archive=import_archive, _maintenance=actions, _systemctl=actions,
         )
         if execute_server:
