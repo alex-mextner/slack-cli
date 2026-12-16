@@ -470,6 +470,23 @@ def _import_in_maintenance(source, team, progress, identity_map, upstream, works
     return receipt
 
 
+def _prune_workspace(workspace, account):
+    """After a successful run drop what only a retry would need; keep what explains the run.
+
+    Every run has a workspace of its own, holding the whole native bundle (attachments included)
+    and the client it downloaded. Nothing removed them, so the disk filled until the free-space
+    check refused every further import. Receipts, plans, reports and the server log stay.
+    """
+    targets = [workspace / "native-client", *(workspace / "import").glob("*/mattermost-import.zip")]
+    removed = []
+    with _as_user(account), contextlib.suppress(OSError):
+        for target in targets:
+            shutil.rmtree(target, ignore_errors=True) if target.is_dir() else target.unlink(missing_ok=True)
+            if not target.exists():
+                removed.append(str(target.relative_to(workspace)))
+    return removed
+
+
 def _failure_receipt(workspace, account, error):
     """Say what state a run that did not finish left behind; never mask its own error."""
     details = getattr(error, "details", {})
@@ -511,7 +528,8 @@ def _run(
     except BaseException as error:
         _failure_receipt(workspace, account, error)
         raise
-    receipt.update(service_restored=_active(SERVICE), workspace=str(workspace))
+    receipt.update(service_restored=_active(SERVICE), workspace=str(workspace),
+                   workspace_pruned=_prune_workspace(workspace, account))
     with _as_user(account):
         save_json(workspace / "operator-receipt.json", receipt)
     return receipt
