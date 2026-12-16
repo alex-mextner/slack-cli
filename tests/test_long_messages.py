@@ -109,6 +109,26 @@ class CutPost(unittest.TestCase):
         self.assertEqual(post["message"], "x" * NATIVE_POST_LIMIT)
         self.assertNotIn("omitted_characters", post["props"]["chatapp_slack_import"])
 
+    def test_a_message_without_text_keeps_its_footers_when_the_notice_does_not_fit_beside_them(self):
+        from slack_cli.migration_render import file_footer
+        limit = 1000
+        files = [{"id": "F%d" % i, "name": "document-%03d.pdf" % i} for i in range(80)]
+        count = next(n for n in range(1, 80) if len(file_footer(files[:n])) > limit - 60)
+        source = row("", slack_raw={"attachments": [{"text": "added content " * 200}]}, files=files[:count])
+        self.archive.post_limit = limit
+        post = native_post(source, self.archive, USERS, self.channels, allow_missing=True)
+        self.assertEqual(post["message"], file_footer(files[:count]))
+        self.assertGreater(post["props"]["chatapp_slack_import"]["omitted_characters"], 0)
+
+    def test_a_body_is_never_longer_than_the_limit(self):
+        from slack_cli.migration_render import render_post
+        reactions = [{"name": "emoji_%02d" % i, "count": 1, "users": ["UONE"]} for i in range(60)]
+        for text in ("", "short", LONG):
+            with self.subTest(text=text[:5]):
+                message = render_post(row(text, reactions=reactions), USERS, {}, limit=300)[0]
+                self.assertLessEqual(len(message), 300)
+                self.assertIsNotNone(NOTICE.search(message))
+
     def test_the_servers_own_limit_applies_to_the_post(self):
         post = self.post(row("y " * 3000), limit=4000)
         self.assertLessEqual(len(post["message"]), 4000)

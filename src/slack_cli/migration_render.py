@@ -414,6 +414,15 @@ def _shortened(body, floor, cut):
     return kept + TRUNCATION_NOTICE.format(len(body) - stop), len(body) - stop
 
 
+def _hard_cut(result, limit):
+    """The footers alone leave no room for the notice, so the finished message itself is cut at the limit."""
+    message, closed, empty = result
+    room = limit - len(TRUNCATION_NOTICE.format(len(message)))
+    if room < 0:
+        return (*result, 0)
+    return (message[:room] + TRUNCATION_NOTICE.format(len(message) - room), closed, empty, len(message) - room)
+
+
 def render_post(row, users, channels, aliases=None, limit=NATIVE_POST_LIMIT):
     """Render an archive row as its native post: `(message, closed, empty, omitted)`.
 
@@ -422,8 +431,9 @@ def render_post(row, users, channels, aliases=None, limit=NATIVE_POST_LIMIT):
     a notice that says how much, and `omitted` is that many characters of Slack content (0 when
     nothing was cut). The added content goes first, so the message's own text stays whole while it
     fits; a text that is too long by itself is cut too, and the footers stay whole. When not even
-    the notice fits beside what must stay, the added content is left out without one, and a text
-    that cannot be made to fit is returned whole for the caller's size check to refuse.
+    the notice fits beside what must stay, the added content is left out without one. When the
+    footers alone leave no room for the notice, the finished message is cut at the limit. Only a
+    limit too small to hold the notice returns a body over it, for the caller's size check to refuse.
     """
     reactions, files = row.get("reactions", []), row.get("files", [])
 
@@ -438,14 +448,15 @@ def render_post(row, users, channels, aliases=None, limit=NATIVE_POST_LIMIT):
         return (*result, 0)
     # The rendered message text is what `floor` protects from any cut, as long as it fits alone.
     own = translate(row["text"], users, channels)
-    floor = _common_length(own, body) if len(finish(own)[0]) <= limit else 0
+    own_fits = len(finish(own)[0]) <= limit
+    floor = _common_length(own, body) if own_fits else 0
 
     def cut_at(cut):
         shortened, omitted = _shortened(body, floor, cut)
         return (*finish(shortened), omitted)
 
     if len(cut_at(floor)[0]) > limit:
-        return (*finish(own), len(body) - floor) if floor else (*result, 0)
+        return (*finish(own), len(body) - floor) if own_fits else _hard_cut(result, limit)
     # Nothing cut beyond the limit can fit, so the search never reads far into
     # huge content. `low` fits; `high` is taken not to.
     low, high = floor, min(len(body), limit + 1)
