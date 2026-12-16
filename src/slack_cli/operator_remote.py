@@ -46,7 +46,7 @@ def _remote_path(value):
 def remote_command(archive, *, host, user="", port=None, team="glide-vc", execute=False,
                    executable="slack-cli", identity_map=None, state_dir=None,
                    allow_missing_attachments=False, expected_plan_digest=None,
-                   confirm_identity_matches=False):
+                   confirm_identity_matches=False, confirm_private_additions=False):
     archive = _remote_path(archive)
     target = destination(host, user, port, str(PurePosixPath(archive).parent))
     require(executable == "slack-cli" or _remote_path(executable) == executable,
@@ -62,6 +62,8 @@ def remote_command(archive, *, host, user="", port=None, team="glide-vc", execut
             arguments.extend(("--plan-digest", reviewed_plan_digest(expected_plan_digest)))
         if confirm_identity_matches:
             arguments.append("--confirm-identity-matches")
+        if confirm_private_additions:
+            arguments.append("--confirm-private-channel-additions")
     if allow_missing_attachments:
         arguments.append("--allow-missing-attachments")
     if executable == "slack-cli":
@@ -141,7 +143,8 @@ def _verify_profile(credential):
 def import_remote(archive, *, credential, host, user="", port=None, team="glide-vc",
                   execute=False, executable="slack-cli", identity_map=None, state_dir=None,
                   allow_missing_attachments=False, expected_plan_digest=None,
-                  confirm_identity_matches=False, progress=None, timeout=OPERATOR_TIMEOUT):
+                  confirm_identity_matches=False, confirm_private_additions=False, progress=None,
+                  timeout=OPERATOR_TIMEOUT):
     require(shutil.which("ssh"), "operator_ssh_required")
     packet = bytearray(encode_credential(credential))
     try:
@@ -151,7 +154,8 @@ def import_remote(archive, *, credential, host, user="", port=None, team="glide-
             executable=executable, identity_map=identity_map, state_dir=state_dir,
             allow_missing_attachments=allow_missing_attachments,
             expected_plan_digest=expected_plan_digest,
-            confirm_identity_matches=confirm_identity_matches)
+            confirm_identity_matches=confirm_identity_matches,
+            confirm_private_additions=confirm_private_additions)
         if progress:
             progress({"stage": "server_import",
                       "message": "Connecting to the selected server with your current administrator login"})

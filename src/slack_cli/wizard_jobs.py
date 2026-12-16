@@ -69,6 +69,12 @@ SAFE_DETAILS = (
     "platform", "exit_code", "error", "errors", "username",
 )
 MAX_DETAIL_ITEMS = 20
+# The yes/no answers a start carries, each with the question it answers.
+CHOICES = (
+    ("allow_missing_attachments", "Choose whether to accept the listed missing files."),
+    ("confirm_identity_matches", "Choose whether you checked the matched accounts."),
+    ("confirm_private_additions", "Choose whether you checked the people added to private channels."),
+)
 
 
 def safe_error_details(exc):
@@ -143,8 +149,9 @@ class MigrationJobs:
                 self._require_preview(parameters)
                 parameters["expected_plan_digest"] = self.job["result"]["plan_digest"]
             parameters["selection_id"] = secrets.token_hex(16)
-            # Confirming matched accounts applies to this start only; it is never remembered.
+            # A confirmation applies to this start only; it is never remembered.
             confirmed = parameters.pop("confirm_identity_matches", False)
+            private = parameters.pop("confirm_private_additions", False)
             self.parameters = parameters
             self.cancelled.clear()
             self._new_log(kind)
@@ -154,7 +161,7 @@ class MigrationJobs:
             if kind == "handoff":
                 self.job["operator_plan"] = operator_plan
             self._persist()
-            self.worker = threading.Thread(target=self._run, args=(kind, parameters, confirmed),
+            self.worker = threading.Thread(target=self._run, args=(kind, parameters, confirmed, private),
                                            name="slack-cli-migration", daemon=True)
             self.worker.start()
 
@@ -173,7 +180,7 @@ class MigrationJobs:
 
     def _parameters(self, values):
         allowed = ("workspace", "scope", "output", "server_url", "team", "archive", "source", "identity_map",
-                   "allow_missing_attachments", "confirm_identity_matches", "ssh_host", "ssh_user",
+                   "allow_missing_attachments", "confirm_identity_matches", "confirm_private_additions", "ssh_host", "ssh_user",
                    "ssh_port", "ssh_directory")
         result = dict(self.parameters)
         result.update({key: values[key] for key in allowed if key in values})
@@ -181,10 +188,9 @@ class MigrationJobs:
         if result["scope"] not in ("dm", "all"):
             raise ValueError("Choose personal conversations or all available conversations.")
         result["server_url"] = canonical_origin(result["server_url"])
-        if "allow_missing_attachments" in result and type(result["allow_missing_attachments"]) is not bool:
-            raise ValueError("Choose whether to accept the listed missing files.")
-        if type(result.get("confirm_identity_matches", False)) is not bool:
-            raise ValueError("Choose whether you checked the matched accounts.")
+        for key, question in CHOICES:
+            if type(result.get(key, False)) is not bool:
+                raise ValueError(question)
         for key in ("output", "archive"):
             if result.get(key):
                 result[key] = str(Path(result[key]).expanduser().absolute())
@@ -205,6 +211,8 @@ class MigrationJobs:
             raise ValueError("The import settings changed. Prepare a fresh preview first.")
         if result.get("unconfirmed_identity_matches") and parameters.get("confirm_identity_matches") is not True:
             raise ValueError("Check the accounts matched by the archive's email before importing.")
+        if result.get("private_channel_additions") and parameters.get("confirm_private_additions") is not True:
+            raise ValueError("Check the people who will be added to private channels that already exist before importing.")
 
     def _new_log(self, kind):
         descriptor, name = tempfile.mkstemp(prefix="slack-cli-" + kind + "-", suffix=".log")
@@ -225,7 +233,7 @@ class MigrationJobs:
             self._persist()
             self._log(cleaned)
 
-    def _run(self, kind, parameters, confirmed=False):
+    def _run(self, kind, parameters, confirmed=False, private=False):
         try:
             if kind == "handoff":
                 self._transfer(parameters)
@@ -236,7 +244,7 @@ class MigrationJobs:
                 if kind == "export":
                     self._finish_export(archive)
                     return
-            self._import(kind == "import", self.parameters, confirmed)
+            self._import(kind == "import", self.parameters, confirmed, private)
         except Exception as exc:
             self._failed(exc)
 
@@ -267,7 +275,7 @@ class MigrationJobs:
             self._persist()
             self._log({"stage": "exported", "status": status, "messages": summary["messages"]})
 
-    def _import(self, execute, parameters, confirmed=False):
+    def _import(self, execute, parameters, confirmed=False, private=False):
         from .archive_input import inspect_archive
         from .importer import import_archive
         archive = Path(parameters["archive"])
@@ -281,7 +289,8 @@ class MigrationJobs:
                                 identity_map=parameters.get("identity_map"), execute=execute,
                                 allow_missing_attachments=parameters.get("allow_missing_attachments", False),
                                 expected_plan_digest=parameters.get("expected_plan_digest") if execute else None,
-                                confirm_identity_matches=confirmed and execute)
+                                confirm_identity_matches=confirmed and execute,
+                                confirm_private_additions=private and execute)
         if result.get("source_updates") and not result.get("server_command"):
             result["server_command"] = server_import_command(archive, parameters["team"])
         with self.lock:

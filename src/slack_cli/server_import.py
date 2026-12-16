@@ -14,7 +14,8 @@ import subprocess
 import tempfile
 import threading
 import time
-from .importer import import_archive, refuse_live_import_job, require_confirmed_identities
+from .importer import (
+    import_archive, refuse_live_import_job, require_confirmed_identities, require_confirmed_private_additions)
 from .migration_common import require, private_directory, reviewed_plan_digest, save_json, MigrationError
 from .mmctl_compat import binary_identity
 from .mm_api import Mattermost
@@ -318,7 +319,7 @@ def _preflight(
 
 def _execute_server(
     archive, team, upstream, client, progress, identity_map, state_dir, allow_missing, target_version,
-    *, plan_digest=None, confirm_identity_matches=False,
+    *, plan_digest=None, confirm_identity_matches=False, confirm_private_additions=False,
 ):
     source = Path(archive)
     require(
@@ -329,7 +330,8 @@ def _execute_server(
     base = Path(state_dir) if state_dir else STATE / "migration-runs"
     return _run(source, team, progress, identity_map, upstream, base, account,
                 allow_missing, access_token=client.token, target_version=target_version,
-                plan_digest=plan_digest, confirm_identity_matches=confirm_identity_matches)
+                plan_digest=plan_digest, confirm_identity_matches=confirm_identity_matches,
+                confirm_private_additions=confirm_private_additions)
 
 
 def _identity_mapping(value):
@@ -343,7 +345,8 @@ def _identity_mapping(value):
 
 def _staged_import(staged, team, execute, progress, identity_map, state_dir,
                    allow_missing, operator_credential, account, *,
-                   expected_plan_digest=None, confirm_identity_matches=False):
+                   expected_plan_digest=None, confirm_identity_matches=False,
+                   confirm_private_additions=False):
     upstream = _runtime()
     session = _operator_session(operator_credential, progress)
     with session as client:
@@ -361,12 +364,14 @@ def _staged_import(staged, team, execute, progress, identity_map, state_dir,
         # maintenance window must still produce that same plan.
         require(preview["plan_digest"] == expected_plan_digest, "import_plan_changed")
         require_confirmed_identities(preview, confirm_identity_matches)
+        require_confirmed_private_additions(preview, confirm_private_additions)
         # Stopping ChatApp ends whatever import job the live service is running; refuse while one is.
         refuse_live_import_job(client)
         return _execute_server(staged.path, team, upstream, client, progress, identity_map,
                                state_dir, allow_missing, preview["target_version"],
                                plan_digest=preview["plan_digest"],
-                               confirm_identity_matches=confirm_identity_matches)
+                               confirm_identity_matches=confirm_identity_matches,
+                               confirm_private_additions=confirm_private_additions)
 
 
 def server_import(
@@ -380,6 +385,7 @@ def server_import(
     operator_credential=None,
     expected_plan_digest=None,
     confirm_identity_matches=False,
+    confirm_private_additions=False,
 ):
     require(
         os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() == 0,
@@ -396,7 +402,8 @@ def server_import(
             return _staged_import(staged, team, execute, progress, mapping, state_dir,
                                   allow_missing_attachments, operator_credential, account,
                                   expected_plan_digest=expected_plan_digest,
-                                  confirm_identity_matches=confirm_identity_matches)
+                                  confirm_identity_matches=confirm_identity_matches,
+                                  confirm_private_additions=confirm_private_additions)
 
 
 def _root_owned_read_only(status):
@@ -455,7 +462,7 @@ def _native_client(workspace, version, progress, upstream=None):
 
 def _import_in_maintenance(source, team, progress, identity_map, upstream, workspace, account,
                            native_client, allow_missing_attachments, access_token, plan_digest,
-                           confirm_identity_matches, original):
+                           confirm_identity_matches, confirm_private_additions, original):
     with _maintenance(progress) as backup:
         with _server(upstream, json.loads(original), workspace, account) as local_socket:
             receipt = isolated(account, lambda report: import_archive(
@@ -472,6 +479,7 @@ def _import_in_maintenance(source, team, progress, identity_map, upstream, works
                 allow_missing_attachments=allow_missing_attachments,
                 expected_plan_digest=plan_digest,
                 confirm_identity_matches=confirm_identity_matches,
+                confirm_private_additions=confirm_private_additions,
             ), progress)
         require(CONFIG.read_bytes() == original, "declared_config_changed")
         receipt.update(backup=backup, public_config_unchanged=True, local_file_limit=LIMIT)
@@ -522,6 +530,7 @@ def _run(
     target_version=None,
     plan_digest=None,
     confirm_identity_matches=False,
+    confirm_private_additions=False,
 ):
     with _as_user(account):
         base = private_directory(base)
@@ -532,7 +541,8 @@ def _run(
     try:
         receipt = _import_in_maintenance(
             source, team, progress, identity_map, upstream, workspace, account, native_client,
-            allow_missing_attachments, access_token, plan_digest, confirm_identity_matches, original)
+            allow_missing_attachments, access_token, plan_digest, confirm_identity_matches,
+            confirm_private_additions, original)
     except BaseException as error:
         _failure_receipt(workspace, account, error)
         raise

@@ -80,6 +80,8 @@ def _approval_arguments(parser, action):
                         help="the plan_digest printed by the preview you reviewed; " + action + " runs only that exact plan")
     parser.add_argument("--confirm-identity-matches", action="store_true",
                         help="confirm the authors the preview lists as matched to existing accounts only by the email the archive claims")
+    parser.add_argument("--confirm-private-channel-additions", action="store_true",
+                        help="confirm the people the preview lists as added to private channels that already exist")
 
 
 def _import_parsers(commands):

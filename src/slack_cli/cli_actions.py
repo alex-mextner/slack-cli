@@ -112,7 +112,8 @@ def import_command(ns, log):
     log.event("operator_confirmed_plan", plan_digest=ns.plan_digest, destination=ns.server)
     result = import_archive(ns.archive, ns.server, credential["access_token"], execute=True,
                             expected_plan_digest=ns.plan_digest,
-                            confirm_identity_matches=ns.confirm_identity_matches, **settings)
+                            confirm_identity_matches=ns.confirm_identity_matches,
+                            confirm_private_additions=ns.confirm_private_channel_additions, **settings)
     output(result)
     return 0
 
@@ -129,7 +130,8 @@ def server_import_command(ns, log):
                 "identity_map": ns.identities, "state_dir": ns.state_dir,
                 "allow_missing_attachments": ns.allow_missing_attachments,
                 "expected_plan_digest": ns.plan_digest,
-                "confirm_identity_matches": ns.confirm_identity_matches}
+                "confirm_identity_matches": ns.confirm_identity_matches,
+                "confirm_private_additions": ns.confirm_private_channel_additions}
     if ns.ssh_host:
         from .operator_remote import import_remote
         profile = auth.ensure("mattermost", origin=ns.server, browser=False)

@@ -67,6 +67,14 @@ class ImportCommand(unittest.TestCase):
         result = self.run_import("--plan-digest", DIGEST, preview={"status": "complete"})
         self.assertFalse(result.calls[0].kwargs["confirm_identity_matches"])
 
+    def test_additions_to_existing_private_channels_are_confirmed_only_when_asked(self):
+        asked = self.run_import("--plan-digest", DIGEST, "--confirm-private-channel-additions",
+                                preview={"status": "complete"})
+        self.assertEqual((asked.calls[0].kwargs["confirm_private_additions"],
+                          asked.calls[0].kwargs["confirm_identity_matches"]), (True, False))
+        plain = self.run_import("--plan-digest", DIGEST, preview={"status": "complete"})
+        self.assertFalse(plain.calls[0].kwargs["confirm_private_additions"])
+
     def test_a_malformed_digest_is_refused_before_any_work(self):
         for value in ("abc", "A" * 64, ""):
             with self.subTest(value=value):
@@ -111,6 +119,22 @@ class ServerImportCommand(unittest.TestCase):
                                         "--confirm-identity-matches", result={"status": "complete"})
         options = result.remote.call_args.kwargs
         self.assertEqual((options["expected_plan_digest"], options["confirm_identity_matches"]), (DIGEST, True))
+
+    def test_the_additions_confirmation_reaches_the_local_and_the_remote_route(self):
+        for extra, route in (((), "local"), (("--ssh-host", "operator-host"), "remote")):
+            with self.subTest(route=route):
+                result = self.run_server_import(*extra, "--execute", "--plan-digest", DIGEST,
+                                                "--confirm-private-channel-additions", result={"status": "complete"})
+                options = getattr(result, route).call_args.kwargs
+                self.assertEqual((options["confirm_private_additions"], options["confirm_identity_matches"]),
+                                 (True, False))
+
+    def test_the_remote_command_line_carries_the_additions_confirmation(self):
+        from slack_cli.operator_remote import remote_command
+        command = remote_command("/srv/private/archive.zip", host="operator-host", execute=True,
+                                 expected_plan_digest=DIGEST, confirm_private_additions=True)[-1]
+        self.assertIn("--execute --plan-digest " + DIGEST + " --confirm-private-channel-additions", command)
+        self.assertNotIn("--confirm-identity-matches", command)
 
     def test_the_remote_command_line_names_the_reviewed_plan(self):
         from slack_cli.operator_remote import remote_command

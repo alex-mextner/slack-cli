@@ -249,7 +249,10 @@ class ProvenanceTests(unittest.TestCase):
     def test_a_channel_the_importing_administrator_made_is_adopted(self):
         self.assertEqual(self.adopt(self.channel("engineering", OWNER))["target_id"], "a" * 26)
 
-    def test_a_channel_the_bulk_importer_made_has_no_creator_and_is_adopted(self):
+    def test_a_channel_the_bulk_importer_made_is_adopted_when_the_archive_has_no_messages_for_it(self):
+        # It records no creator, as for every channel of every earlier import of anybody's history,
+        # so it only vouches where nothing can be injected; a conversation with messages needs a post.
+        self.archive.messages = {}
         self.assertEqual(self.adopt(self.channel("engineering", ""))["target_id"], "a" * 26)
 
     def test_a_member_made_channel_holding_a_post_of_this_archive_is_adopted(self):

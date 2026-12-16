@@ -19,7 +19,8 @@ from .import_target import (
     verify_source_bindings,
 )
 from .import_memberships import (
-    archived_channels, membership_plan, apply_memberships, protected_accounts, verify_accounts)
+    archived_channels, membership_plan, apply_memberships, private_additions, protected_accounts,
+    verify_accounts)
 from .import_updates import plan_updates, apply_updates
 from .import_verify import verify_import
 from .import_emoji_target import prepare_emoji, verify_emoji
@@ -63,6 +64,13 @@ def require_confirmed_identities(plan, confirmed):
     """Nothing is attributed to an active account on the archive's say-so alone."""
     waiting = plan["unconfirmed_identity_matches"]
     require(not waiting or confirmed, "identity_match_unconfirmed", count=len(waiting))
+
+
+def require_confirmed_private_additions(plan, confirmed):
+    """Nobody is added to a private channel that already exists on the archive's say-so alone."""
+    waiting = plan["private_channel_additions"]
+    people = sum(len(row["usernames"]) for row in waiting)
+    require(not waiting or confirmed, "private_channel_additions_unconfirmed", count=people, channels=len(waiting))
 
 
 def _plan_digest(plan):
@@ -197,6 +205,7 @@ class ImportSession:
             "tool": runtime_identity(),
             "membership_changes": self.membership_changes,
             "membership_plan": self.memberships,
+            "private_channel_additions": private_additions(self.channels, self.memberships),
             "existing_accounts_digest": hashlib.sha256(canonical(self.accounts).encode()).hexdigest(),
             "largest_attachment_bytes": self.largest_attachment(),
             "channel_plan": self.channel_preview(),
@@ -617,6 +626,7 @@ def import_archive(
     allow_missing_attachments=False,
     expected_plan_digest=None,
     confirm_identity_matches=False,
+    confirm_private_additions=False,
 ):
     # What changes Mattermost is always a plan a person reviewed, never a default.
     require(not execute or expected_plan_digest is not None, "import_plan_digest_required")
@@ -653,6 +663,7 @@ def import_archive(
             count=receipt["missing_attachments"],
         )
         require_confirmed_identities(receipt, confirm_identity_matches)
+        require_confirmed_private_additions(receipt, confirm_private_additions)
         session.prepare_updates(receipt)
         result = (
             _execute(session, me, run, binding, mmctl_binary, allow_missing_attachments)

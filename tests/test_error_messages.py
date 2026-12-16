@@ -22,7 +22,7 @@ COMMON = (
     "import_plan_changed", "attachment_unavailable", "native_import_failed",
     "identity_username_collision", "ambiguous_identity", "upload_checkpoint_mismatch",
     "reaction_actor_count_mismatch", "channel_name_collision", "mmctl_command_failed",
-    "message_exceeds_native_limit", "native_timestamp_identity_collision",
+    "message_exceeds_native_limit", "native_timestamp_identity_collision", "private_channel_additions_unconfirmed",
 )
 # Assembled so that this synthetic value is not mistaken for a real credential.
 FAKE_TOKEN = "xox" + "p-111-222-333-synthetic"

@@ -31,7 +31,7 @@ class RunningImportGuard(unittest.TestCase):
     def execute(self, jobs):
         staged = SimpleNamespace(path=Path("/archive.zip"), directory=Path("/staging"), sha256="1" * 64)
         preview = {"archive_sha256": staged.sha256, "plan_digest": DIGEST, "target_version": "12.1.1",
-                   "unconfirmed_identity_matches": []}
+                   "unconfirmed_identity_matches": [], "private_channel_additions": []}
         self.stop = Mock(side_effect=AssertionError("ChatApp was about to be stopped"))
         self.execution = Mock(return_value={"status": "complete"})
         with patch.object(server_import, "_runtime", return_value=Path("/runtime")), \

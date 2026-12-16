@@ -69,10 +69,15 @@ def _marks(channel, marker):
     return re.search(pattern, channel.get("purpose") or "") is not None
 
 
-def _made_by_import(channel, operator_id):
-    """Whether no member made the channel: its recorded creator is the importing administrator,
-    or none (the bulk importer records no creator, a channel made through the API always does)."""
-    return channel.get("creator_id", "") in ("", operator_id)
+def _creator_vouches(creator, operator_id, receives_posts):
+    """Whether who made a channel shows that no member did.
+
+    The importing administrator made it, or nobody is recorded: the bulk importer records no
+    creator, a channel made through the API always does. The second is also the creator of every
+    channel of every earlier import of anybody's history, so for a conversation the archive would
+    put messages in it is no evidence; only a post of this archive says those messages belong there.
+    """
+    return creator == operator_id if creator else not receives_posts
 
 
 def _scoped_channel(plan, regular, team):
@@ -134,27 +139,46 @@ def _workspace_channel_proofs(archive, posts):
     return proven
 
 
-def _vouched(plan, proven, operator_id):
+def _vouched(plan, proven, operator_id, receiving):
     """What a purpose marker needs besides itself before its channel may be adopted.
 
     Either a post of this archive in that channel (a past time that only an administrator
-    can give a post), or a channel no member made: its creator is the importing administrator
-    or the bulk importer. The legacy marker does not name the workspace, so only the posts
-    can say which workspace it was.
+    can give a post), or a channel no member made, see _creator_vouches. The legacy marker does
+    not name the workspace, so only the posts can say which workspace it was.
     """
     if (plan["source_id"], plan.get("target_id")) in proven:
         return True
-    return not plan.get("legacy_marker") and plan.get("destination_creator", "") in ("", operator_id)
+    creator = plan.get("destination_creator", "")
+    return not plan.get("legacy_marker") and _creator_vouches(creator, operator_id, plan["source_id"] in receiving)
+
+
+def _holds_archive_post(client, archive, source_id, channel):
+    """Whether a channel holds a post of this archive's messages of one conversation.
+
+    For a channel that was found after the posts had been scanned, so they are read here.
+    """
+    for post in client.posts(channel["id"]):
+        key = imported_key(post, archive.workspace)
+        if key is not None and key[0] == source_id and key in archive.messages:
+            return True
+    return False
+
+
+def _found_again_vouched(client, archive, plan, target, operator_id, receiving):
+    creator = target.get("creator_id", "")
+    return (_creator_vouches(creator, operator_id, plan["source_id"] in receiving)
+            or _holds_archive_post(client, archive, plan["source_id"], target))
 
 
 def verify_channel_workspaces(client, archive, users, plans, team, posts, operator_id=None):
     proven = _workspace_channel_proofs(archive, posts)
+    receiving = {channel for channel, _ in archive.messages}
     changed = False
     regular = None
     for plan in plans.values():
         if not plan.get("needs_workspace_proof"):
             continue
-        if _vouched(plan, proven, operator_id):
+        if _vouched(plan, proven, operator_id, receiving):
             plan.pop("needs_workspace_proof", None)
             if "legacy_name_candidate" in plan:
                 plan["name"] = plan.pop("legacy_name_candidate")
@@ -167,8 +191,8 @@ def verify_channel_workspaces(client, archive, users, plans, team, posts, operat
         plan.pop("target_id", None)
         plan["legacy_namespace_fallback"] = True
         target = _scoped_channel(plan, regular, team)
-        # Found by its purpose again, and its posts were not scanned: only its creator can vouch.
-        if target is not None and not _made_by_import(target, operator_id):
+        # Found by its purpose again, and its posts were not scanned: its creator or its posts must vouch.
+        if target is not None and not _found_again_vouched(client, archive, plan, target, operator_id, receiving):
             raise MigrationError("unbound_destination_channel", channel_id=plan["source_id"],
                                  destination_name=target["name"])
         _bind_target(client, plan, target, users)

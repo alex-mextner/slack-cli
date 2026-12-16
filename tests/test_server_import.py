@@ -114,7 +114,7 @@ class ServerImportFailures(unittest.TestCase):
         def import_archive(archive, origin, token, **arguments):
             seen["preview"] = (drop.dropped, arguments["state_dir"])
             return {"conflicts": [], "missing_attachments": 0, "target_version": "12.1.1",
-                    "plan_digest": DIGEST, "unconfirmed_identity_matches": [],
+                    "plan_digest": DIGEST, "unconfirmed_identity_matches": [], "private_channel_additions": [],
                     "archive_sha256": hashlib.sha256(self.archive.read_bytes()).hexdigest()}
         def execute_server(*arguments, **options):
             seen["execution"] = drop.dropped
@@ -125,9 +125,10 @@ class ServerImportFailures(unittest.TestCase):
         self.assertEqual(seen, {"preview": (True, self.root / "preview"), "execution": False})
         self.assertEqual(drop.accounts, [self.account])
 
-    def reviewed_preview(self, matches=()):
+    def reviewed_preview(self, matches=(), additions=()):
         return {"conflicts": [], "missing_attachments": 0, "target_version": "12.1.1",
                 "plan_digest": DIGEST, "unconfirmed_identity_matches": list(matches),
+                "private_channel_additions": list(additions),
                 "archive_sha256": hashlib.sha256(self.archive.read_bytes()).hexdigest()}
 
     def execute_approved(self, preview, **options):
@@ -168,7 +169,21 @@ class ServerImportFailures(unittest.TestCase):
         result, execution = self.execute_approved(
             self.reviewed_preview([match]), expected_plan_digest=DIGEST, confirm_identity_matches=True)
         self.assertEqual(result, {"status": "complete"})
-        self.assertEqual(execution.call_args.kwargs, {"plan_digest": DIGEST, "confirm_identity_matches": True})
+        self.assertEqual(execution.call_args.kwargs, {"plan_digest": DIGEST, "confirm_identity_matches": True,
+                                                       "confirm_private_additions": False})
+
+    def test_people_added_to_existing_private_channels_must_be_confirmed(self):
+        added = {"channel_id": "CPRIV01", "channel_name": "launch", "target_channel_id": "c" * 26, "usernames": ["two"]}
+        with self.assertRaisesRegex(ValueError, "private_channel_additions_unconfirmed"):
+            self.execute_approved(self.reviewed_preview(additions=[added]), expected_plan_digest=DIGEST)
+        with self.assertRaisesRegex(ValueError, "private_channel_additions_unconfirmed"):
+            self.execute_approved(self.reviewed_preview(additions=[added]), expected_plan_digest=DIGEST,
+                                  confirm_identity_matches=True)
+        result, execution = self.execute_approved(
+            self.reviewed_preview(additions=[added]), expected_plan_digest=DIGEST, confirm_private_additions=True)
+        self.assertEqual(result, {"status": "complete"})
+        self.assertEqual(execution.call_args.kwargs, {"plan_digest": DIGEST, "confirm_identity_matches": False,
+                                                       "confirm_private_additions": True})
 
     def test_the_import_in_the_maintenance_window_is_bound_to_the_reviewed_plan(self):
         calls = []

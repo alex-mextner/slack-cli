@@ -14,6 +14,7 @@ let selectionId = null;
 let statusEpoch = 0;
 let renderedIdentityDigest = null;
 let renderedConfirmDigest = null;
+let renderedPrivateDigest = null;
 const stages = {
   starting:"Starting", inventory:"Finding available conversations", members:"Checking members",
   history:"Exporting messages", threads:"Saving thread replies", reactions:"Saving reactions",
@@ -72,7 +73,7 @@ function fields(strict=false) {
     workspace:$("workspace").value.trim(),server_url:$("server-url").value.trim(),
     team:$("team").value.trim(),
     allow_missing_attachments:$("allow-missing").checked,identity_map:null,
-    confirm_identity_matches:$("confirm-identities").checked,
+    confirm_identity_matches:$("confirm-identities").checked,confirm_private_additions:$("confirm-private").checked,
     ssh_host:$("ssh-host").value.trim(),ssh_user:$("ssh-user").value.trim(),
     ssh_port:$("ssh-port").value.trim()?Number($("ssh-port").value):null,ssh_directory:$("ssh-directory").value.trim(),
   };
@@ -225,6 +226,28 @@ function renderIdentityConfirmation(result, preview) {
   }
   return !$("confirm-identities").checked;
 }
+function renderPrivateConfirmation(result, preview) {
+  const waiting=result.private_channel_additions||[];
+  const needed=preview&&!result.requires_operator&&waiting.length>0;
+  $("private-confirm").hidden=!needed;
+  if (!needed) {
+    $("confirm-private").checked=false;renderedPrivateDigest=null;return false;
+  }
+  if (result.plan_digest!==renderedPrivateDigest) {
+    $("confirm-private").checked=false;
+    const people=waiting.reduce((sum,item)=>sum+item.usernames.length,0);
+    $("private-confirm-count").textContent="The archive can be edited by anyone who handled the file. Import will add "+
+      people+(people===1?" person":" people")+" to "+(waiting.length===1?"a private channel that already exists":
+      waiting.length+" private channels that already exist")+"; they will be able to read everything in "+
+      (waiting.length===1?"it":"them")+":";
+    $("private-confirm-list").replaceChildren(...waiting.map(item=>{
+      const row=document.createElement("li");
+      row.textContent="#"+item.channel_name+" ← "+item.usernames.join(", ");return row;
+    }));
+    renderedPrivateDigest=result.plan_digest;
+  }
+  return !$("confirm-private").checked;
+}
 function operatorResult(job) {
   return job.result || job.operator_plan || job.error_details || {};
 }
@@ -285,8 +308,9 @@ function renderPreview(job) {
   const conflicts=(result.conflicts||[]).length;
   const missing=result.missing_attachments||0;
   const unconfirmed=renderIdentityConfirmation(result,preview);
+  const unreviewed=renderPrivateConfirmation(result,preview);
   $("execute-import").hidden=!preview||operator;
-  $("execute-import").disabled=!!conflicts||(missing>0&&!$("allow-missing").checked)||unconfirmed;
+  $("execute-import").disabled=!!conflicts||(missing>0&&!$("allow-missing").checked)||unconfirmed||unreviewed;
   $("import-review").hidden=!preview||operator;
   renderOperator(job,result);
   renderFallbacks(result,preview);

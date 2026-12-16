@@ -290,6 +290,25 @@ class WizardNoticeTests(unittest.TestCase):
                      ' && document.getElementById("confirm-identities").checked===false')
         self.assertEqual(self.browser("eval", 'document.getElementById("execute-import").disabled'), "true")
 
+    def test_people_added_to_existing_private_channels_must_be_confirmed_before_the_import_can_start(self):
+        with self.fixture.changed:
+            self.fixture.job_override = {"result": {
+                "plan_digest": "private", "identity_map": {},
+                "private_channel_additions": [{"channel_id": "CPRIV01", "channel_name": "launch",
+                                               "target_channel_id": "c" * 26, "usernames": ["danny", "sergey"]}]}}
+        self.browser("wait", "--fn", 'document.getElementById("private-confirm").hidden===false')
+        self.assertIn("#launch \u2190 danny, sergey", self.browser("get", "text", "#private-confirm-list"))
+        self.assertIn("2 people", self.browser("get", "text", "#private-confirm-count"))
+        self.assertEqual(self.browser("eval", 'document.getElementById("identity-confirm").hidden'), "true")
+        self.assertEqual(self.browser("eval", 'document.getElementById("execute-import").disabled'), "true")
+        self.browser("click", "#confirm-private")
+        self.assertEqual(self.browser("eval", 'document.getElementById("execute-import").disabled'), "false")
+        self.browser("click", "#execute-import")
+        with self.fixture.changed:
+            self.assertTrue(self.fixture.changed.wait_for(lambda: self.fixture.started is not None, timeout=5))
+        self.assertEqual((self.fixture.started["kind"], self.fixture.started["confirm_private_additions"],
+                          self.fixture.started["confirm_identity_matches"]), ("import", True, False))
+
     def test_a_failed_preview_after_a_finished_export_says_the_archive_is_ready(self):
         self.change_job("error", "exported", archive_ready=True, error="Connect Mattermost again",
                         archive="/tmp/source.zip")

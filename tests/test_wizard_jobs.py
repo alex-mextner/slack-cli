@@ -92,6 +92,31 @@ class WizardJobTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.jobs.start("import",{})
 
+    def private_preview(self):
+        self.jobs.job["result"]={"status":"preview","plan_digest":"reviewed-plan","private_channel_additions":[
+            {"channel_id":"CPRIV01","channel_name":"launch","target_channel_id":"c"*26,"usernames":["two"]}]}
+
+    def test_people_added_to_existing_private_channels_must_be_checked_before_import(self):
+        self.private_preview()
+        for values in ({},{"confirm_private_additions":False},{"confirm_identity_matches":True}):
+            with self.subTest(values=values):
+                with self.assertRaisesRegex(ValueError,"added to private channels"):
+                    self.jobs.start("import",values)
+        with self.assertRaises(ValueError):
+            self.jobs.start("import",{"confirm_private_additions":"yes"})
+        self.assertEqual(self.jobs.snapshot()["job"]["status"],"preview")
+
+    def test_checked_additions_are_passed_on_for_that_start_only(self):
+        self.private_preview()
+        run=self.start_import({"confirm_private_additions":True})
+        self.assertTrue(run.call_args.kwargs["confirm_private_additions"])
+        self.assertFalse(run.call_args.kwargs["confirm_identity_matches"])
+        self.assertNotIn("confirm_private_additions",self.jobs.parameters)
+        self.assertNotIn("confirm_private_additions",(self.jobs.root/"last-job.json").read_text())
+        self.private_preview()
+        with self.assertRaises(ValueError):
+            self.jobs.start("import",{})
+
     def test_a_preview_without_such_matches_imports_without_the_check(self):
         run=self.start_import({})
         self.assertFalse(run.call_args.kwargs["confirm_identity_matches"])
@@ -102,9 +127,10 @@ class WizardJobTests(unittest.TestCase):
         with patch("slack_cli.archive_input.inspect_archive",return_value=summary), patch(
                 "slack_cli.auth.ensure",return_value={"access_token":"synthetic"}), patch(
                 "slack_cli.importer.import_archive",return_value={"status":"preview"}) as run:
-            self.jobs.start("prepare",{"confirm_identity_matches":True})
+            self.jobs.start("prepare",{"confirm_identity_matches":True,"confirm_private_additions":True})
             self.jobs.worker.join(timeout=5)
         self.assertFalse(run.call_args.kwargs["confirm_identity_matches"])
+        self.assertFalse(run.call_args.kwargs["confirm_private_additions"])
 
     def test_changed_destination_requires_new_preview(self):
         with self.assertRaises(ValueError):

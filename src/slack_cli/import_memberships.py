@@ -57,6 +57,28 @@ def membership_changes(client, plans, users):
     return result
 
 
+def private_additions(plans, memberships):
+    """The people the import would add to private channels that already exist.
+
+    A private channel's history is visible to whoever is a member, and who belongs is the
+    archive's word, which anyone who handled the file could have edited. Adding someone to a
+    channel the destination already has, whoever made it, hands them everything in it, so
+    these additions wait for a person's explicit confirmation. A channel the import creates
+    has no history yet and needs none.
+    """
+    by_source = {plan["source_id"]: plan for plan in plans.values()}
+    channels = {}
+    for row in memberships["memberships"]:
+        plan = by_source[row["channel_id"]]
+        if plan["type"] != "P" or not plan.get("target_id"):
+            continue
+        entry = channels.setdefault(row["channel_id"], {
+            "channel_id": row["channel_id"], "channel_name": row["channel_name"],
+            "target_channel_id": plan["target_id"], "usernames": []})
+        entry["usernames"].append(row["username"])
+    return [channels[key] for key in sorted(channels)]
+
+
 def _team_member(client, team, user_id):
     if team is None:
         return False
