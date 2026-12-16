@@ -21,12 +21,31 @@ from .transfer_protocol import RECEIVER_SCRIPT
 
 MAX_REPLY = 8192
 MAX_ARCHIVE_BYTES = 1024 ** 4
+# The receiver hashes the whole file before it answers (an existing file before "ready", a new
+# one after the upload), so the wait grows with the archive: a base for the connection and the
+# round trip plus the time to read it at a rate a server is assumed to beat.
+HASH_BYTES_PER_SECOND = 20 * 1024 * 1024
+FIRST_REPLY_SECONDS = 45
+FINAL_REPLY_SECONDS = 120
+VERIFY_WAITS = 2  # the final check is waited for twice before the transfer is reported as slow
+
+
+def reply_timeout(base, size):
+    return base + size / HASH_BYTES_PER_SECOND
 
 
 class TransferError(RuntimeError):
     def __init__(self, message, *, code="transfer_failed"):
         super().__init__(message)
         self.code = code
+
+
+class TransferTimeout(TransferError):
+    """No answer in time. `uploaded` means the whole archive had been sent: it is not lost."""
+
+    def __init__(self, message, *, uploaded=False):
+        super().__init__(message, code="transfer_timeout")
+        self.uploaded = uploaded
 
 
 def _ssh_port(value):
@@ -73,19 +92,25 @@ def receiver_command(target, filename, size, sha256):
     return [*ssh_prefix(target), remote]
 
 
-def _reply(process, *, timeout=120):
-    received = queue.Queue(maxsize=1)
-    def read():
+def _late(uploaded):
+    if uploaded:
+        return TransferTimeout(
+            "The archive was uploaded in full and the server is still checking it. The upload "
+            "was not discarded: run the transfer again in a few minutes and a complete archive "
+            "is recognised as already there.", uploaded=True)
+    return TransferTimeout("The server did not confirm the archive transfer in time.")
+
+
+def _await_line(received, timeout, waits, uploaded):
+    for _ in range(waits):
         try:
-            received.put(process.stdout.readline(MAX_REPLY + 1))
-        except OSError:
-            received.put(b"")
-    worker = threading.Thread(target=read, name="slack-cli-transfer-reply", daemon=True)
-    worker.start()
-    try:
-        raw = received.get(timeout=timeout)
-    except queue.Empty as exc:
-        raise TransferError("The server did not confirm the archive transfer in time.") from exc
+            return received.get(timeout=timeout)
+        except queue.Empty:
+            continue
+    raise _late(uploaded) from None
+
+
+def _decoded(raw):
     if not raw or len(raw) > MAX_REPLY:
         raise TransferError("The SSH receiver did not return a valid transfer receipt.")
     try:
@@ -100,6 +125,19 @@ def _reply(process, *, timeout=120):
             code = "receiver_failed"
         raise TransferError("Private server handoff was not completed: " + code, code=code)
     return value
+
+
+def _reply(process, *, timeout=120, waits=1, uploaded=False):
+    received = queue.Queue(maxsize=1)
+
+    def read():
+        try:
+            received.put(process.stdout.readline(MAX_REPLY + 1))
+        except OSError:
+            received.put(b"")
+
+    threading.Thread(target=read, name="slack-cli-transfer-reply", daemon=True).start()
+    return _decoded(_await_line(received, timeout, waits, uploaded))
 
 
 def _notify(progress, stage, **values):
@@ -122,7 +160,7 @@ def _stream(archive, process, progress):
     process.stdin.close()
     _notify(progress, "handoff_verify", completed=size, total=size,
             message="Checking the received archive's size and SHA256")
-    return _reply(process)
+    return _reply(process, timeout=reply_timeout(FINAL_REPLY_SECONDS, size), waits=VERIFY_WAITS, uploaded=True)
 
 
 def _cancel_watch(process, cancelled, finished):
@@ -158,20 +196,23 @@ def _exchange(archive, command, progress, cancel):
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
         watcher = threading.Thread(target=_cancel_watch, args=(process, cancel, finished), daemon=True)
         watcher.start()
+        kept = False  # a finished upload is left to the server to publish, never torn down
         try:
-            reply = _reply(process, timeout=45)
+            reply = _reply(process, timeout=reply_timeout(FIRST_REPLY_SECONDS, archive.stat().st_size))
             if reply.get("status") == "ready":
                 reply = _stream(archive, process, progress)
             if process.wait(timeout=15) != 0:
                 raise TransferError("SSH transfer failed. Check your existing credentials and known_hosts. Log: " + diagnostic)
             return reply, diagnostic
         except TransferError as exc:
+            kept = getattr(exc, "uploaded", False)
             raise TransferError(str(exc) + " Log: " + diagnostic, code=exc.code) from exc
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise TransferError("SSH transfer interrupted. No completed archive was overwritten. Log: " + diagnostic) from exc
         finally:
             finished.set()
-            _stop_process(process)
+            if not kept:
+                _stop_process(process)
 
 
 def _receipt(archive, target, reply, sha256, size, team, diagnostic):
