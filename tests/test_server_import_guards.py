@@ -1,11 +1,14 @@
 """The operator route never stops ChatApp under an import that is running on the live service."""
 from contextlib import nullcontext
+import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from identity_drop import IsolatedWorker
+from identity_drop import IsolatedWorker, in_process
 from slack_cli import server_import
 from slack_cli.migration_common import MigrationError
 
@@ -61,6 +64,66 @@ class RunningImportGuard(unittest.TestCase):
                  for index, status in enumerate(("success", "error", "canceled", "warning"))]
         self.assertEqual(self.execute(ended), {"status": "complete"})
         self.execution.assert_called_once()
+
+
+class JobStartedDuringPreparation(unittest.TestCase):
+    """Another administrator's import does not take the service lock and can start while the client is prepared."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.config = self.root / "config.json"
+        self.config.write_text(json.dumps({"ServiceSettings": {}, "FileSettings": {}}))
+        self.archive = self.root / "archive.zip"
+        self.archive.write_bytes(b"archive")
+        self.service = LiveService([])
+        self.running = {server_import.SERVICE: True, server_import.TIMER: True}
+        self.calls = []
+
+    def systemctl(self, action, name, **options):
+        self.calls.append((action, name))
+        if action in ("start", "stop"):
+            self.running[name] = action == "start"
+        return SimpleNamespace(returncode=0, stdout="")
+
+    def execute(self, slow_step):
+        staged = SimpleNamespace(path=self.archive, directory=self.root, sha256="1" * 64)
+        preview = {"archive_sha256": staged.sha256, "plan_digest": DIGEST, "target_version": "12.1.1",
+                   "unconfirmed_identity_matches": [], "private_channel_additions": []}
+        account = SimpleNamespace(pw_uid=os.geteuid(), pw_gid=os.getegid())
+        with patch.object(server_import, "_runtime", return_value=self.root), \
+             patch.object(server_import, "_operator_session", return_value=nullcontext(self.service)), \
+             patch.object(server_import, "isolated", in_process), \
+             patch.object(server_import, "_preflight", return_value=preview), \
+             patch.object(server_import, "CONFIG", self.config), \
+             patch.object(server_import, "_as_user", return_value=nullcontext()), \
+             patch.object(server_import.pwd, "getpwnam", return_value=account), \
+             patch.object(server_import.shutil, "disk_usage", return_value=SimpleNamespace(free=10 ** 13)), \
+             patch.object(server_import, "_native_client", side_effect=slow_step), \
+             patch.object(server_import, "_active", side_effect=lambda name: self.running[name]), \
+             patch.object(server_import, "_systemctl", side_effect=self.systemctl), \
+             patch.object(server_import, "_backup_after", return_value={"archive": "a", "snapshot": "s"}), \
+             patch.object(server_import, "_server", return_value=nullcontext(self.root / "local.socket")), \
+             patch.object(server_import, "import_archive", return_value={"status": "complete"}):
+            return server_import._staged_import(staged, "glide-vc", True, None, None, self.root / "runs", False, None,
+                                                account, expected_plan_digest=DIGEST)
+
+    def test_a_job_that_starts_while_the_client_is_prepared_still_stops_the_operator(self):
+        def slow_step(*arguments):
+            self.service.jobs = [{"id": "J" * 26, "status": "in_progress"}]
+            return self.root / "mmctl"
+
+        with self.assertRaisesRegex(MigrationError, "native_import_in_progress"):
+            self.execute(slow_step)
+        self.assertNotIn(("stop", server_import.SERVICE), self.calls)
+        self.assertTrue(self.running[server_import.SERVICE])
+        self.assertTrue(self.running[server_import.TIMER])
+
+    def test_without_a_job_the_window_opens_and_closes_as_before(self):
+        self.assertEqual(self.execute(lambda *arguments: self.root / "mmctl")["status"], "complete")
+        self.assertIn(("stop", server_import.SERVICE), self.calls)
+        self.assertTrue(self.running[server_import.SERVICE])
 
 
 if __name__ == "__main__":

@@ -162,6 +162,12 @@ class ServerImportFailures(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "import_plan_changed"):
             self.execute_approved(self.reviewed_preview(), expected_plan_digest="c" * 64)
 
+    def approval(self, execution):
+        """What the operator passed on to the run, without the guard it also carries for the moment before the stop."""
+        arguments = dict(execution.call_args.kwargs)
+        self.assertTrue(callable(arguments.pop("before_stop")))
+        return arguments
+
     def test_matches_made_only_by_the_archive_email_must_be_confirmed(self):
         match = {"slack_id": "UEVIL", "username": "ceo", "email": "ceo@example.test"}
         with self.assertRaisesRegex(ValueError, "identity_match_unconfirmed"):
@@ -169,8 +175,8 @@ class ServerImportFailures(unittest.TestCase):
         result, execution = self.execute_approved(
             self.reviewed_preview([match]), expected_plan_digest=DIGEST, confirm_identity_matches=True)
         self.assertEqual(result, {"status": "complete"})
-        self.assertEqual(execution.call_args.kwargs, {"plan_digest": DIGEST, "confirm_identity_matches": True,
-                                                       "confirm_private_additions": False})
+        self.assertEqual(self.approval(execution), {"plan_digest": DIGEST, "confirm_identity_matches": True,
+                                                    "confirm_private_additions": False})
 
     def test_people_added_to_existing_private_channels_must_be_confirmed(self):
         added = {"channel_id": "CPRIV01", "channel_name": "launch", "target_channel_id": "c" * 26, "usernames": ["two"]}
@@ -182,8 +188,8 @@ class ServerImportFailures(unittest.TestCase):
         result, execution = self.execute_approved(
             self.reviewed_preview(additions=[added]), expected_plan_digest=DIGEST, confirm_private_additions=True)
         self.assertEqual(result, {"status": "complete"})
-        self.assertEqual(execution.call_args.kwargs, {"plan_digest": DIGEST, "confirm_identity_matches": False,
-                                                       "confirm_private_additions": True})
+        self.assertEqual(self.approval(execution), {"plan_digest": DIGEST, "confirm_identity_matches": False,
+                                                    "confirm_private_additions": True})
 
     def test_the_import_in_the_maintenance_window_is_bound_to_the_reviewed_plan(self):
         calls = []

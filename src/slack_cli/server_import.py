@@ -112,7 +112,8 @@ def _restore_service():
 
 
 @contextmanager
-def _maintenance(progress):
+def _maintenance(progress, before_stop=None):
+    """Stop ChatApp for the import and start it again; `before_stop` may refuse, while nothing is stopped yet."""
     timer_active, service_stopped = _active(TIMER), False
     try:
         if timer_active:
@@ -122,6 +123,8 @@ def _maintenance(progress):
             "maintenance",
             "Stopping ChatApp and creating its consistent backup",
         )
+        if before_stop is not None:
+            before_stop()
         stopped_at = time.time()
         service_stopped = True
         with INTERRUPTS.waiting():
@@ -320,6 +323,7 @@ def _preflight(
 def _execute_server(
     archive, team, upstream, client, progress, identity_map, state_dir, allow_missing, target_version,
     *, plan_digest=None, confirm_identity_matches=False, confirm_private_additions=False,
+    before_stop=None,
 ):
     source = Path(archive)
     require(
@@ -331,7 +335,7 @@ def _execute_server(
     return _run(source, team, progress, identity_map, upstream, base, account,
                 allow_missing, access_token=client.token, target_version=target_version,
                 plan_digest=plan_digest, confirm_identity_matches=confirm_identity_matches,
-                confirm_private_additions=confirm_private_additions)
+                confirm_private_additions=confirm_private_additions, before_stop=before_stop)
 
 
 def _identity_mapping(value):
@@ -365,13 +369,16 @@ def _staged_import(staged, team, execute, progress, identity_map, state_dir,
         require(preview["plan_digest"] == expected_plan_digest, "import_plan_changed")
         require_confirmed_identities(preview, confirm_identity_matches)
         require_confirmed_private_additions(preview, confirm_private_additions)
-        # Stopping ChatApp ends whatever import job the live service is running; refuse while one is.
+        # Stopping ChatApp ends whatever import job the live service is running; refuse while one is,
+        # now to fail early and again immediately before the stop, since preparing the native client
+        # can take minutes and another administrator's import does not take the service lock.
         refuse_live_import_job(client)
         return _execute_server(staged.path, team, upstream, client, progress, identity_map,
                                state_dir, allow_missing, preview["target_version"],
                                plan_digest=preview["plan_digest"],
                                confirm_identity_matches=confirm_identity_matches,
-                               confirm_private_additions=confirm_private_additions)
+                               confirm_private_additions=confirm_private_additions,
+                               before_stop=lambda: refuse_live_import_job(client))
 
 
 def server_import(
@@ -462,8 +469,8 @@ def _native_client(workspace, version, progress, upstream=None):
 
 def _import_in_maintenance(source, team, progress, identity_map, upstream, workspace, account,
                            native_client, allow_missing_attachments, access_token, plan_digest,
-                           confirm_identity_matches, confirm_private_additions, original):
-    with _maintenance(progress) as backup:
+                           confirm_identity_matches, confirm_private_additions, original, before_stop=None):
+    with _maintenance(progress, before_stop) as backup:
         with _server(upstream, json.loads(original), workspace, account) as local_socket:
             receipt = isolated(account, lambda report: import_archive(
                 source,
@@ -531,6 +538,7 @@ def _run(
     plan_digest=None,
     confirm_identity_matches=False,
     confirm_private_additions=False,
+    before_stop=None,
 ):
     with _as_user(account):
         base = private_directory(base)
@@ -542,7 +550,7 @@ def _run(
         receipt = _import_in_maintenance(
             source, team, progress, identity_map, upstream, workspace, account, native_client,
             allow_missing_attachments, access_token, plan_digest, confirm_identity_matches,
-            confirm_private_additions, original)
+            confirm_private_additions, original, before_stop)
     except BaseException as error:
         _failure_receipt(workspace, account, error)
         raise
