@@ -125,5 +125,12 @@ class NativePreflightTests(unittest.TestCase):
         self.assertEqual(through_worker, in_process)
 
 
+    def test_the_whole_preview_runs_in_the_worker_without_importing_anything_after_the_drop(self):
+        from unreadable_install import drop
+        with patch.object(operator_isolation, "drop_for_good", drop):
+            plan = self.preview(worker=operator_isolation.isolated)
+        self.assertEqual(plan["messages_to_import"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -9,15 +9,18 @@ with JSON only: the parent never unpickles or executes anything it receives.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import json
 import os
 from pathlib import Path
+import pkgutil
 import select
 import signal
 import threading
 import time
 import zipfile
 
+from .build_info import runtime_identity
 from .migration_common import MigrationError, require
 from .operator_interrupts import INTERRUPTS, Interrupted
 
@@ -45,15 +48,37 @@ def drop_for_good(account):
     raise MigrationError("privilege_drop_reversible")
 
 
-def preload():
-    """Import, while still root, what the worker would first import lazily.
+# Standard-library modules that Python itself imports only when a call first needs them:
+# the unpackers behind tarfile and zipfile, the codecs behind every host name and ZIP member name, the readers
+# behind package resources, the TLS and HTTP layers behind a download or an API call.
+LAZY_STDLIB = (
+    "gzip", "bz2", "lzma", "zlib", "tarfile", "zipfile", "ssl", "http.client",
+    "urllib.request", "urllib.parse", "importlib.readers", "importlib.resources",
+    "importlib.metadata", "encodings.idna", "encodings.cp437", "encodings.latin_1",
+    "unicodedata", "stringprep",
+)
 
-    The installed package and its interpreter can sit where only their owner can read; a
-    module first imported inside the worker would then fail to load there.
+
+def preload():
+    """Load, while still root, everything the worker could otherwise first import after the drop.
+
+    The installation (the interpreter's library and the site-packages of the operator who
+    installed it) is normally readable by that operator only, and the worker becomes the
+    service account. A module first imported there is not found at all, so the preview, the
+    client download and the import would die with ModuleNotFoundError. The package's own
+    modules, the lazy standard-library pieces, Pillow's plugins and the build identity are
+    therefore all loaded here and inherited by the worker.
     """
-    from . import import_emoji, mm_upload, mmctl_compat  # noqa: F401
+    for name in LAZY_STDLIB:
+        with contextlib.suppress(ImportError):
+            importlib.import_module(name)
+    for module in pkgutil.iter_modules(importlib.import_module(__package__).__path__):
+        if module.name != "__main__":
+            with contextlib.suppress(ImportError):
+                importlib.import_module(__package__ + "." + module.name)
+    runtime_identity()
     with contextlib.suppress(ImportError):
-        from PIL import Image
+        from PIL import Image, MpoImagePlugin  # noqa: F401
         Image.preinit()
 
 

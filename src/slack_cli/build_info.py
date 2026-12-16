@@ -1,12 +1,14 @@
 """Public source identity embedded into portable release wheels."""
 from __future__ import annotations
 
+from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 from importlib.resources import files
 import json
 
 
-def runtime_identity():
+@cache
+def _identity():
     try:
         installed = version("glide-slack-cli")
     except PackageNotFoundError:
@@ -15,7 +17,7 @@ def runtime_identity():
     try:
         raw = files("slack_cli").joinpath("assets").joinpath("build-info.json").read_text()
         if len(raw) > 8192:
-            return result
+            return json.dumps(result)
         data = json.loads(raw)
         if isinstance(data, dict):
             for key in ("source_commit", "source_snapshot_sha256", "source_dirty"):
@@ -23,4 +25,13 @@ def runtime_identity():
                     result[key] = data[key]
     except (OSError, ValueError):
         pass
-    return result
+    return json.dumps(result)
+
+
+def runtime_identity():
+    """The build identity, read from the installation once per process.
+
+    A worker that has dropped to a service account cannot read the installation again,
+    so the first call is made before it drops (operator_isolation.preload).
+    """
+    return json.loads(_identity())

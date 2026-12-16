@@ -6,16 +6,25 @@ The drop is proven against a real service UID by the native CI job (native_opera
 """
 from __future__ import annotations
 
+import hashlib
+import io
 import os
 from pathlib import Path
+import pkgutil
 import signal
+import sys
+import tarfile
 import tempfile
 import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from slack_cli import operator_isolation
+from PIL import Image
+
+from slack_cli import import_emoji, mmctl, operator_isolation, server_import
+from slack_cli.build_info import runtime_identity
+from unreadable_install import drop as unreadable_drop
 from slack_cli.migration_common import MigrationError
 from slack_cli.operator_interrupts import Interrupted, routed
 from slack_cli.operator_isolation import drop_for_good, isolated
@@ -235,6 +244,79 @@ class PrivilegeDrop(unittest.TestCase):
         for account in (SimpleNamespace(pw_uid=0, pw_gid=1001), SimpleNamespace(pw_uid=1001, pw_gid=0)):
             with self.subTest(account=account), self.assertRaisesRegex(MigrationError, "service_account_is_privileged"):
                 drop_for_good(account)
+
+
+class UnreadableInstall(unittest.TestCase):
+    """The installation can be unreadable to the service account the worker becomes.
+
+    The drop is replaced by one that makes importing anything not yet loaded fail, as it
+    does on a server where the operator's private installation is not readable by chatapp.
+    """
+
+    def setUp(self):
+        patcher = patch.object(operator_isolation, "drop_for_good", unreadable_drop)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+
+    def picture(self, image_format):
+        buffer = io.BytesIO()
+        Image.new("RGB" if image_format == "JPEG" else "RGBA", (4, 4), "red").save(buffer, format=image_format)
+        return buffer.getvalue()
+
+    def test_preload_has_loaded_every_module_of_the_package_and_the_lazy_standard_library(self):
+        operator_isolation.preload()
+        import slack_cli
+        names = ["slack_cli." + row.name for row in pkgutil.iter_modules(slack_cli.__path__) if row.name != "__main__"]
+        self.assertEqual([name for name in names if name not in sys.modules], [])
+        for name in ("gzip", "tarfile", "zipfile", "importlib.readers", "encodings.idna", "encodings.cp437"):
+            self.assertIn(name, sys.modules)
+
+    def test_the_build_identity_is_read_before_the_drop_not_inside_the_worker(self):
+        def job(report):
+            with patch("slack_cli.build_info.files", side_effect=PermissionError("the install is unreadable")):
+                return runtime_identity()
+        self.assertEqual(isolated(ACCOUNT, job), runtime_identity())
+
+    def test_every_accepted_image_format_decodes_without_importing_anything_new(self):
+        pictures = [self.picture(name) for name in ("PNG", "GIF", "JPEG")]
+        def job(report):
+            for data in pictures:
+                import_emoji._image(data)
+            try:
+                import_emoji._image(b"not an image at all")
+            except MigrationError as error:
+                return error.code
+        self.assertEqual(isolated(ACCOUNT, job), "emoji_image_format")
+
+    def test_the_client_download_is_unpacked_without_importing_anything_new(self):
+        script = b"#!/bin/sh\necho 'Version: 12.1.1'\n"
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as bundle:
+            member = tarfile.TarInfo("mmctl")
+            member.size, member.mode = len(script), 0o755
+            bundle.addfile(member, io.BytesIO(script))
+        packed = buffer.getvalue()
+        builds = {"12.1.1": {"test_platform": ("tar", hashlib.sha256(packed).hexdigest(),
+                                                hashlib.sha256(script).hexdigest())}}
+        workspace = self.root / "run"
+        def job(report):
+            return str(server_import._native_client(workspace, "12.1.1", report, None))
+        with patch.object(mmctl, "BUILDS", builds), patch.object(mmctl, "host_platform", return_value="test_platform"), \
+             patch.object(mmctl.urllib.request, "urlopen", side_effect=lambda url, timeout: io.BytesIO(packed)):
+            installed = isolated(ACCOUNT, job)
+        self.assertTrue(Path(installed).is_file())
+
+    def test_connecting_to_a_loopback_address_needs_no_new_module(self):
+        import http.client
+        def job(report):
+            try:
+                http.client.HTTPConnection("127.0.0.1", 9, timeout=1).connect()
+            except OSError as error:
+                return type(error).__name__
+        self.assertIn(isolated(ACCOUNT, job), {"ConnectionRefusedError", "OSError", "TimeoutError"})
 
 
 if __name__ == "__main__":
