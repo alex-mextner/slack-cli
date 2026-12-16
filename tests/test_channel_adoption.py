@@ -181,6 +181,18 @@ class ChannelAdoption(unittest.TestCase):
         server.jobs = []  # it ended: now the channels are what they look like
         self.assertEqual(self.stopped(server).code, "channel_adoption_unconfirmed")
 
+    def test_deleting_a_leftover_in_the_app_only_archives_it_and_the_stop_says_how_to_clear_it(self):
+        server = Server(self.fixture.targets())
+        self.interrupted_run(server)
+        for row in server.channel_rows:
+            row["delete_at"] = server.clock + 1  # the app's Delete Channel archives: the name stays taken
+        error = self.stopped(server)
+        for row in server.channel_rows:
+            self.assertIn("#" + row["name"] + " (" + row["id"] + "): archived, no recorded creator, holds no post of this archive",
+                          str(error))
+        for remedy in ("URL name", "unarchive", "mmctl channel delete <team>:<name> --confirm", "only archives"):
+            self.assertIn(remedy, str(error))
+
     def test_renaming_or_deleting_the_leftovers_lets_the_rerun_start_fresh(self):
         for way in ("rename", "delete"):
             with self.subTest(way):
@@ -190,7 +202,7 @@ class ChannelAdoption(unittest.TestCase):
                     for row in server.channel_rows:
                         row["name"] += "-old"
                 else:
-                    server.channel_rows.clear()
+                    server.channel_rows.clear()  # for good, as mmctl channel delete does
                 plan = self.channel_plans(self.run_import(server, False))
                 self.assertEqual([(plan[source]["name"], plan[source]["target_id"]) for source, _, _ in CONVERSATIONS],
                                  [("launch", None), ("ops", None)])

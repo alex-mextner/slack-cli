@@ -170,17 +170,22 @@ def _found_again_vouched(client, archive, plan, target, operator_id, receiving):
             or _holds_archive_post(client, archive, plan["source_id"], target))
 
 
-def _leftover(channel_id, name, creator):
-    """What the stop says about a channel: which it is, what it is called and why nothing vouches for it."""
+def _leftover(channel_id, name, creator, archived):
+    """What the stop says about a channel: which it is, what it is called and why nothing vouches for it.
+
+    An archived channel keeps its name, so it is matched and stops the run like any other; the person must know.
+    """
     who = "created by account " + creator if creator else "no recorded creator"
-    return {"channel_id": channel_id, "name": name, "reason": who + ", holds no post of this archive"}
+    return {"channel_id": channel_id, "name": name,
+            "reason": ("archived, " if archived else "") + who + ", holds no post of this archive"}
 
 
 def _found_leftover(plan):
     """The channel the plan's marker found, as the stop names it. The older marker names no workspace: never listed."""
     if plan.get("legacy_marker"):
         return None
-    return _leftover(plan["target_id"], plan["name"], plan.get("destination_creator", ""))
+    return _leftover(plan["target_id"], plan["name"], plan.get("destination_creator", ""),
+                     plan.get("destination_archived", False))
 
 
 def _adopt(plan):
@@ -193,7 +198,7 @@ def _blocking_channels(found, target):
     """The channels that keep a plan from being settled: the one its marker found, and the scoped one."""
     rows = [found] if found else []
     if target is not None and not (found and found["channel_id"] == target["id"]):
-        rows.append(_leftover(target["id"], target["name"], target.get("creator_id", "")))
+        rows.append(_leftover(target["id"], target["name"], target.get("creator_id", ""), bool(target.get("delete_at"))))
     return rows
 
 
@@ -241,6 +246,7 @@ def _bind_target(client, plan, target, users):
     )
     plan["target_id"] = target["id"]
     plan["destination_creator"] = target.get("creator_id", "")
+    plan["destination_archived"] = bool(target.get("delete_at"))
     if plan["type"] != "P":
         return
     allowed = {users[uid]["id"] for uid in plan["members"] if users[uid]["id"]}
