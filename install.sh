@@ -4,10 +4,10 @@ umask 077
 bundle=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 log=$(mktemp "${TMPDIR:-/tmp}/slack-cli-install.XXXXXX")
 printf 'Glide Slack CLI installation log: %s\n' "$log"
-scratch=
+scratch= launched=  # once the installer has started it reports its own failures, and the window may fail
 trap 'code=$?
     [ -z "$scratch" ] || rm -rf -- "$scratch"
-    [ "$code" -eq 0 ] || printf "Installation stopped. Log: %s\n" "$log" >&2' 0
+    [ "$code" -eq 0 ] || [ -n "$launched" ] || printf "Installation stopped. Log: %s\n" "$log" >&2' 0
 trap 'exit 130' INT TERM
 hash=sha256sum
 command -v sha256sum >/dev/null 2>&1 || hash='shasum -a 256'
@@ -35,4 +35,5 @@ else
 fi
 printf '%s  %s\n' "$expected" "$scratch/python.tar.gz" | $hash -c - >>"$log" 2>&1
 tar -xzf "$scratch/python.tar.gz" -C "$scratch" >>"$log" 2>&1
+launched=1
 "$scratch/python/bin/python3" -I "$bundle/install.py" --bootstrap-log "$log" --bootstrap-archive "$scratch/python.tar.gz" "$@"
