@@ -154,7 +154,7 @@ class OwnedJob(unittest.TestCase):
             native = Mock()
             native.process.return_value = {"id": "fresh-job", "status": "pending"}
             with self.assertRaises(MigrationError) as caught:
-                importer._native_job(client, native, bundle, run, None, {"operator_id": "o"}, Mock())
+                importer._native_job(client, native, bundle, run, None, {"operator_id": "o", "origin": "https://chat.example.invalid", "team": "glide-vc"}, Mock())
             self.assertEqual(caught.exception.code, "native_import_pending")
             self.assertEqual(json.loads((run / "pending.json").read_text())["job_id"], "fresh-job")
 
@@ -195,7 +195,7 @@ class OwnedJob(unittest.TestCase):
             native = Mock()
             native.process.return_value = {"id": "fresh-job", "status": "pending"}
             with self.assertRaisesRegex(MigrationError, "native_import_timed_out"):
-                importer._native_job(client, native, bundle, run, None, {"operator_id": "o"}, Mock())
+                importer._native_job(client, native, bundle, run, None, {"operator_id": "o", "origin": "https://chat.example.invalid", "team": "glide-vc"}, Mock())
             self.assertFalse((run / "pending.json").exists())
         client.cancel_job.assert_called_once_with("fresh-job")
 
@@ -215,7 +215,7 @@ class PendingReceipt(unittest.TestCase):
             native = Mock()
             native.process.return_value = {"id": "fresh-job", "status": "pending"}
             with self.assertRaises(MigrationError) as caught:
-                importer._native_job(client, native, bundle, run, None, {"operator_id": "o"}, Mock())
+                importer._native_job(client, native, bundle, run, None, {"operator_id": "o", "origin": "https://chat.example.invalid", "team": "glide-vc"}, Mock())
             receipt = json.loads((run / "pending.json").read_text())
             self.assertEqual(caught.exception.details["receipt"], str(run / "pending.json"))
             self.assertEqual((receipt["job_id"], receipt["left_running"], receipt["bundle_sha256"]),

@@ -35,6 +35,8 @@ class EmptyDestination:
             raise MigrationError("mattermost_api_error", status=404)
         if path == "/users/m1/channels":
             return []
+        if path == "/jobs/type/import_process?page=0&per_page=100":
+            return []
         if path == "/config/client?format=old":
             return {"Version": "12.1.1", "MaxFileSize": "52428800"}
         raise AssertionError("Unexpected preflight request: " + path)

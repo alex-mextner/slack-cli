@@ -390,14 +390,14 @@ def _wait_with_receipt(client, job_id, progress, run, bundle, binding):
 
 
 def _pending_marker(run, binding):
-    """Where a job left running is recorded, whatever plan the next run computes.
+    """Where a job left running is recorded: one marker per destination, server and team.
 
-    The plan digest moves with every message that has been imported, so a retry works in a
-    different run directory than the run that submitted the job. The marker is keyed by
-    what stays the same: operator, team, workspace, archive and server.
+    Whoever starts an import on that destination, from whatever archive, with whatever plan,
+    meets the same marker; neither the archive, nor the operator, nor the plan digest (which
+    moves with every message the job commits) is part of the key.
     """
-    identity = {key: value for key, value in binding.items() if key != "plan_digest"}
-    key = hashlib.sha256(canonical(identity).encode()).hexdigest()[:24]
+    destination = {"origin": binding["origin"], "team": binding["team"]}
+    key = hashlib.sha256(canonical(destination).encode()).hexdigest()[:24]
     return run.parent / ("pending-" + key + ".json")
 
 
@@ -410,21 +410,40 @@ def _find_job(client, job_id):
         raise
 
 
-def _refuse_running_import(client, run, binding):
-    """A job an earlier wait left running must finish before another import starts.
-
-    A second job would import again every message the first has not committed yet.
-    """
+def _running_jobs(client, run, binding):
+    """The native jobs still importing on this destination: the one a wait left behind, and the server's own."""
+    running = {}
     marker = _pending_marker(run, binding)
-    if not marker.exists():
-        return
-    state = json.loads(marker.read_text())
-    job = _find_job(client, state["job_id"])
-    status = job.get("status") if job else None
-    require(status not in ACTIVE_JOB, "native_import_in_progress",
-            job_id=state["job_id"], status=status, receipt=str(marker))
-    suffix = hashlib.sha256(state["job_id"].encode()).hexdigest()[:12]
-    marker.replace(marker.with_name("resolved-" + suffix + ".json"))
+    if marker.exists():
+        state = json.loads(marker.read_text())
+        job = _find_job(client, state["job_id"])
+        status = job.get("status") if job else None
+        if status in ACTIVE_JOB:
+            running[state["job_id"]] = {"status": status, "receipt": str(marker)}
+        else:
+            suffix = hashlib.sha256(state["job_id"].encode()).hexdigest()[:12]
+            marker.replace(marker.with_name("resolved-" + suffix + ".json"))
+    # The isolated maintenance server is new, so a job its database remembers as in progress
+    # belongs to a server that no longer exists; only the public service can have a live one.
+    if not client.native_socket:
+        for job in client.request("GET", "/jobs/type/import_process?page=0&per_page=100"):
+            if job.get("status") == "in_progress":
+                running.setdefault(job["id"], {"status": "in_progress"})
+    return running
+
+
+def _refuse_running_import(client, run, binding):
+    """No native import starts while another is running on this destination, whoever started it.
+
+    A second job would import again every message the first has not committed yet. The one
+    exception is the job this very run directory submitted: it is waited for, not duplicated.
+    """
+    checkpoint = run / "job.json"
+    resumed = json.loads(checkpoint.read_text())["id"] if checkpoint.exists() else None
+    others = {job_id: row for job_id, row in _running_jobs(client, run, binding).items() if job_id != resumed}
+    if others:
+        job_id = sorted(others)[0]
+        raise MigrationError("native_import_in_progress", job_id=job_id, **others[job_id])
 
 
 def _checkpoint_job(client, run, bundle):
@@ -595,6 +614,9 @@ def import_archive(
         save_json(run / "plan.json", receipt)
         if not execute:
             return receipt
+        # Before the plan is compared: a job that is still committing messages keeps changing it,
+        # and "the plan changed" would hide the real reason to wait.
+        _refuse_running_import(client, run, binding)
         require(expected_plan_digest == receipt["plan_digest"], "import_plan_changed")
         require(
             not receipt["missing_attachments"] or allow_missing_attachments,
@@ -602,7 +624,6 @@ def import_archive(
             count=receipt["missing_attachments"],
         )
         require_confirmed_identities(receipt, confirm_identity_matches)
-        _refuse_running_import(client, run, binding)
         session.prepare_updates(receipt)
         result = (
             _execute(session, me, run, binding, mmctl_binary, allow_missing_attachments)
