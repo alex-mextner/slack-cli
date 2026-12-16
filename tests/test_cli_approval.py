@@ -48,6 +48,25 @@ class ImportCommand(unittest.TestCase):
         self.assertIn("--plan-digest " + DIGEST, result.errors)
         self.assertEqual(result.log.events, [])
 
+    def test_the_hint_names_the_flags_the_reviewed_plan_needs(self):
+        preview = {**PREVIEW, "unconfirmed_identity_matches": [{"slack_id": "U1"}, {"slack_id": "U2"}],
+                   "private_channel_additions": [{"usernames": ["a", "b"]}, {"usernames": ["c"]}], "missing_attachments": 4}
+        errors = self.run_import(preview=preview).errors
+        self.assertIn("--plan-digest " + DIGEST + " --confirm-identity-matches (after checking the 2 matches listed above)"
+                      " --confirm-private-channel-additions (after checking the 3 additions listed above)"
+                      " --allow-missing-attachments (4 files unavailable)", errors)
+        single = {**PREVIEW, "unconfirmed_identity_matches": [{"slack_id": "U1"}], "missing_attachments": 1}
+        self.assertIn("(after checking the 1 match listed above) --allow-missing-attachments (1 file unavailable)",
+                      self.run_import(preview=single).errors)
+
+    def test_the_hint_leaves_out_what_the_plan_does_not_need_or_the_command_already_carries(self):
+        self.assertNotIn("--confirm", self.run_import().errors)
+        self.assertNotIn("--allow-missing", self.run_import().errors)
+        needy = {**PREVIEW, "unconfirmed_identity_matches": [{"slack_id": "U1"}], "missing_attachments": 1}
+        carried = self.run_import("--confirm-identity-matches", "--allow-missing-attachments", preview=needy).errors
+        self.assertNotIn("--confirm-identity-matches (", carried)
+        self.assertNotIn("--allow-missing-attachments (", carried)
+
     def test_a_regular_users_preview_still_hands_off_to_the_operator(self):
         result = self.run_import(preview={"status": "requires_operator", "requires_operator": True})
         self.assertEqual(result.code, 2)
@@ -105,6 +124,11 @@ class ServerImportCommand(unittest.TestCase):
         self.assertIn("--execute --plan-digest " + DIGEST, result.errors)
         options = result.local.call_args.kwargs
         self.assertEqual((options["execute"], options["expected_plan_digest"]), (False, None))
+
+    def test_the_operators_hint_names_the_flags_too(self):
+        preview = {**PREVIEW, "unconfirmed_identity_matches": [{"slack_id": "U1"}], "missing_attachments": 2}
+        self.assertIn("--execute --plan-digest " + DIGEST + " --confirm-identity-matches (after checking the 1 match listed"
+                      " above) --allow-missing-attachments (2 files unavailable)", self.run_server_import(result=preview).errors)
 
     def test_an_execution_carries_the_digest_and_the_confirmation(self):
         result = self.run_server_import("--execute", "--plan-digest", DIGEST, "--confirm-identity-matches",

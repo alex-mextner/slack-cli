@@ -106,7 +106,7 @@ def import_command(ns, log):
             return 0
         if not preview.get("requires_operator"):
             print("slack-cli: nothing was imported. Review the preview, then run this command again with "
-                  "--plan-digest " + preview["plan_digest"], file=sys.stderr)
+                  "--plan-digest " + preview["plan_digest"] + _flags_still_needed(preview, ns), file=sys.stderr)
         return 2
     # The digest names the preview a person reviewed; import_archive refuses any other plan.
     log.event("operator_confirmed_plan", plan_digest=ns.plan_digest, destination=ns.server)
@@ -116,6 +116,27 @@ def import_command(ns, log):
                             confirm_private_additions=ns.confirm_private_channel_additions, **settings)
     output(result)
     return 0
+
+
+def _count(number, one, many):
+    return str(number) + " " + (one if number == 1 else many)
+
+
+def _flags_still_needed(preview, ns):
+    """What the reviewed plan needs besides its digest and the command did not already carry."""
+    matches = len(preview.get("unconfirmed_identity_matches") or [])
+    additions = sum(len(row["usernames"]) for row in preview.get("private_channel_additions") or [])
+    missing = preview.get("missing_attachments") or 0
+    wanted = (
+        (matches and not ns.confirm_identity_matches,
+         "--confirm-identity-matches (after checking the " + _count(matches, "match", "matches") + " listed above)"),
+        (additions and not ns.confirm_private_channel_additions,
+         "--confirm-private-channel-additions (after checking the " + _count(additions, "addition", "additions")
+         + " listed above)"),
+        (missing and not ns.allow_missing_attachments,
+         "--allow-missing-attachments (" + _count(missing, "file", "files") + " unavailable)"),
+    )
+    return "".join(" " + text for needed, text in wanted if needed)
 
 
 def server_import_command(ns, log):
@@ -148,7 +169,7 @@ def server_import_command(ns, log):
     output(result)
     if not ns.execute and result.get("plan_digest"):
         print("slack-cli: nothing was changed. Review the preview, then run this command again with "
-              "--execute --plan-digest " + result["plan_digest"], file=sys.stderr)
+              "--execute --plan-digest " + result["plan_digest"] + _flags_still_needed(result, ns), file=sys.stderr)
     return 0
 
 
