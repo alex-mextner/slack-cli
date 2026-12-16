@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from .migration_messages import FRIENDLY, GENERIC
+from .migration_messages import describe
 
 # Mattermost's maximum post message length, counted in characters, when the server does not say.
 NATIVE_POST_LIMIT = 16383
@@ -26,7 +26,7 @@ def post_limit(config):
 class MigrationError(ValueError):
     def __init__(self, code, **details):
         self.code, self.details = code, details
-        super().__init__(code + ": " + FRIENDLY.get(code, GENERIC))
+        super().__init__(code + ": " + describe(code, details))
 
 
 def require(condition, code, **details):

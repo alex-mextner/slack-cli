@@ -238,11 +238,19 @@ class ProvenanceTests(unittest.TestCase):
         taken = self.channel("engineering", "z" * 26, purpose="an ordinary channel", identifier="z")
         with self.assertRaises(MigrationError) as raised:
             self.adopt(taken, self.channel(self.SCOPED, self.MEMBER_CREATOR, identifier="b"))
-        self.assertEqual(raised.exception.code, "unbound_destination_channel")
-        self.assertEqual(raised.exception.details["destination_name"], self.SCOPED)
+        self.assertEqual(raised.exception.code, "channel_adoption_unconfirmed")
+        self.assertEqual(raised.exception.details["channel_ids"], ["b" * 26])
+        self.assertIn("#" + self.SCOPED + " (" + "b" * 26 + "): created by account " + self.MEMBER_CREATOR, str(raised.exception))
 
-    def test_a_member_made_channel_with_the_plain_name_sends_the_import_to_a_new_scoped_one(self):
-        plan = self.adopt(self.channel("engineering", self.MEMBER_CREATOR))
+    def test_a_member_made_channel_with_the_plain_name_and_the_marker_stops_the_import(self):
+        # A purpose any member can write names a channel, so the import neither takes it nor makes a copy beside it.
+        with self.assertRaises(MigrationError) as raised:
+            self.adopt(self.channel("engineering", self.MEMBER_CREATOR))
+        self.assertEqual(raised.exception.code, "channel_adoption_unconfirmed")
+        self.assertEqual(raised.exception.details["channel_ids"], ["a" * 26])
+
+    def test_an_ordinary_channel_with_the_plain_name_still_sends_the_import_to_a_new_scoped_one(self):
+        plan = self.adopt(self.channel("engineering", self.MEMBER_CREATOR, purpose="an ordinary channel"))
         self.assertEqual(plan["name"], self.SCOPED)
         self.assertNotIn("target_id", plan)
 
@@ -261,10 +269,9 @@ class ProvenanceTests(unittest.TestCase):
         self.assertEqual(self.adopt(member_made, posts=[post(target="a" * 26)])["target_id"], "a" * 26)
 
     def test_a_member_made_channel_holding_a_post_of_some_other_archive_is_not(self):
-        plan = self.adopt(self.channel("engineering", self.MEMBER_CREATOR),
-                          posts=[post(ts="1700000999.000001", target="a" * 26)])
-        self.assertNotIn("target_id", plan)
-        self.assertEqual(plan["name"], self.SCOPED)
+        with self.assertRaises(MigrationError) as raised:
+            self.adopt(self.channel("engineering", self.MEMBER_CREATOR), posts=[post(ts="1700000999.000001", target="a" * 26)])
+        self.assertEqual(raised.exception.details["channel_ids"], ["a" * 26])
 
     def test_the_older_marker_does_not_name_the_workspace_so_the_creator_cannot_vouch(self):
         legacy = "Historical Slack conversation " + SOURCE

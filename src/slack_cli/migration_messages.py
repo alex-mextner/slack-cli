@@ -56,7 +56,8 @@ FRIENDLY = {
     "reaction_actor_count_mismatch": "A message lists more reacting people than its recorded count, so the archive's reaction data is inconsistent. Export the archive again.",
     "destination_channel_privacy_mismatch": "An existing Mattermost channel has a different privacy setting than the Slack conversation. Rename or remove that channel, then run the preview again.",
     "private_channel_membership_conflict": "A private channel in Mattermost already has members who were not in the Slack conversation. Remove them or import into a new channel.",
-    "unbound_destination_channel": "A channel with the expected name exists in Mattermost but nothing shows an import made it: its purpose can be written by any member, and it holds none of this archive's posts and was created by a member. Rename or archive it, then run the preview again.",
+    "unbound_destination_channel": "A channel with the name this import needs already exists in Mattermost but does not carry this import's marker in its purpose, so it is not used and the import cannot make another channel with that name. Rename or archive it, then run the preview again.",
+    "channel_adoption_unconfirmed": "Channels that carry this archive's import marker already exist in Mattermost, but nothing shows that this archive made them: an import that stopped part way leaves exactly such channels, and any member can write the same purpose on a channel of their own. None is used, and no second copy is made beside them. In Mattermost, rename each channel listed (to keep it) or delete it (only if it is an empty leftover), then run the same command again.",
     # Mattermost
     "native_import_failed": "The Mattermost import job did not succeed, so nothing is marked complete. Check the job in Mattermost and the report saved with the import receipt, then run the import again; messages already imported are recognised and skipped.",
     "native_import_pending": "The Mattermost import job is still running on the server, or the connection to it was lost, and it was not cancelled. Do not start another import: it would add every message the first job has not committed yet a second time, and the next run refuses while this job runs. When the job has finished, run the same import again: messages already imported are recognised, and the import is verified and completed.",
@@ -83,3 +84,20 @@ FRIENDLY = {
     "encrypted_archive_unsupported": "The archive is password-protected, which is not supported. Use an archive made by slack-cli export.",
     "output_already_exists": "The output file already exists and is never overwritten. Choose a new output path.",
 }
+
+
+LISTED = 10
+
+
+def describe(code, details):
+    """What people read for a code: its sentence, then the channels the error names, if it names any.
+
+    Only the code and the details cross from the worker that gave up root, so the text is made from them.
+    """
+    text = FRIENDLY.get(code, GENERIC)
+    rows = details.get("unvouched_channels")
+    if not rows:
+        return text
+    listed = "; ".join("#{name} ({channel_id}): {reason}".format_map(row) for row in rows[:LISTED])
+    more = f" and {len(rows) - LISTED} more" if len(rows) > LISTED else ""
+    return text + " Channels: " + listed + more + "."

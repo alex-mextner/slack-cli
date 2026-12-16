@@ -170,33 +170,64 @@ def _found_again_vouched(client, archive, plan, target, operator_id, receiving):
             or _holds_archive_post(client, archive, plan["source_id"], target))
 
 
+def _leftover(channel_id, name, creator):
+    """What the stop says about a channel: which it is, what it is called and why nothing vouches for it."""
+    who = "created by account " + creator if creator else "no recorded creator"
+    return {"channel_id": channel_id, "name": name, "reason": who + ", holds no post of this archive"}
+
+
+def _found_leftover(plan):
+    """The channel the plan's marker found, as the stop names it. The older marker names no workspace: never listed."""
+    if plan.get("legacy_marker"):
+        return None
+    return _leftover(plan["target_id"], plan["name"], plan.get("destination_creator", ""))
+
+
+def _adopt(plan):
+    plan.pop("needs_workspace_proof", None)
+    if "legacy_name_candidate" in plan:
+        plan["name"] = plan.pop("legacy_name_candidate")
+
+
+def _blocking_channels(found, target):
+    """The channels that keep a plan from being settled: the one its marker found, and the scoped one."""
+    rows = [found] if found else []
+    if target is not None and not (found and found["channel_id"] == target["id"]):
+        rows.append(_leftover(target["id"], target["name"], target.get("creator_id", "")))
+    return rows
+
+
 def verify_channel_workspaces(client, archive, users, plans, team, posts, operator_id=None):
     proven = _workspace_channel_proofs(archive, posts)
     receiving = {channel for channel, _ in archive.messages}
     changed = False
+    blocked = []
     regular = None
     for plan in plans.values():
         if not plan.get("needs_workspace_proof"):
             continue
         if _vouched(plan, proven, operator_id, receiving):
-            plan.pop("needs_workspace_proof", None)
-            if "legacy_name_candidate" in plan:
-                plan["name"] = plan.pop("legacy_name_candidate")
+            _adopt(plan)
             continue
         require(not plan.get("legacy_name_candidate"),
                 "legacy_channel_workspace_unverified", channel_id=plan["source_id"])
         plan.pop("needs_workspace_proof", None)
         if regular is None:
             regular = client.channels()
+        found = _found_leftover(plan)
         plan.pop("target_id", None)
         plan["legacy_namespace_fallback"] = True
         target = _scoped_channel(plan, regular, team)
-        # Found by its purpose again, and its posts were not scanned: its creator or its posts must vouch.
-        if target is not None and not _found_again_vouched(client, archive, plan, target, operator_id, receiving):
-            raise MigrationError("unbound_destination_channel", channel_id=plan["source_id"],
-                                 destination_name=target["name"])
-        _bind_target(client, plan, target, users)
+        # The scoped channel comes first, and its posts were not scanned: its creator or its posts must vouch.
+        if target is not None and _found_again_vouched(client, archive, plan, target, operator_id, receiving):
+            _bind_target(client, plan, target, users)
+        else:
+            blocked.extend(_blocking_channels(found, target))
         changed = True
+    # An import that stopped part way leaves exactly such channels, and any member can write the same purpose
+    # on a channel of their own, so none is used and the person decides in Mattermost, see migration_messages.
+    require(not blocked, "channel_adoption_unconfirmed", channel_ids=[row["channel_id"] for row in blocked],
+            count=len(blocked), unvouched_channels=blocked)
     return changed
 
 
