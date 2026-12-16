@@ -488,18 +488,39 @@ def _cancel_owned(client, job_id, original):
         ) from original
 
 
+def _finished_badly(error):
+    """The server itself says the job ended without succeeding: nothing is left to cancel."""
+    return isinstance(error, MigrationError) and error.code == "native_import_failed"
+
+
+def _left_running(job_id, original):
+    """A wait that ended without a verdict: the job may well be running, and is left alone."""
+    if _still_running(original):
+        return original
+    error = MigrationError("native_import_pending", job_id=job_id, reason=type(original).__name__)
+    error.__cause__ = original
+    return error
+
+
 def wait_owned_job(client, job_id, progress=None):
+    """Wait for a native job. It is cancelled only when the person running it stops it.
+
+    A wait that ran out, or lost its connection for good, says nothing about the job, which
+    is healthy as far as anyone knows: the public service keeps it and a later run finds it
+    again. The isolated maintenance server is the exception: it is torn down as soon as this
+    returns and would take a job that is still running with it, so there the job is
+    cancelled and acknowledged first, whatever ended the wait.
+    """
     try:
         return client.wait_job(job_id, progress)
     except BaseException as original:
-        ran_out = _still_running(original)
-        if ran_out and not getattr(client, "native_socket", None):
-            raise  # the public service keeps the job; a later run finds it again
-        # An interrupt or a failure, or a wait that ran out on the isolated maintenance
-        # server: that server is torn down as soon as this returns and would take a job
-        # that is still running with it, so the job is cancelled and acknowledged first.
+        if _finished_badly(original):
+            raise
+        maintenance = bool(getattr(client, "native_socket", None))
+        if not maintenance and isinstance(original, Exception):
+            raise _left_running(job_id, original)
         _cancel_owned(client, job_id, original)
-        if ran_out:
+        if _still_running(original):
             raise MigrationError(
                 "native_import_timed_out", job_id=job_id, status="canceled"
             ) from original

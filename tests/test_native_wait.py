@@ -56,6 +56,62 @@ class WaitDeadline(unittest.TestCase):
         sink.assert_called_once()
 
 
+class Flaky(Mattermost):
+    """Status polls that fail the way a dropped network, or a proxy in front of the server, does."""
+
+    def __init__(self, script, **options):
+        super().__init__("https://chat.example.invalid", "synthetic", **options)
+        self.script, self.polls = list(script), 0
+
+    def request(self, method, path, data=None, raw=False):
+        self.polls += 1
+        step = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+        if isinstance(step, BaseException):
+            raise step
+        return {"id": "job", "status": step}
+
+
+class PollRetries(unittest.TestCase):
+    def wait(self, script, **options):
+        client = Flaky(script, **options)
+        with clock(*range(100)), patch.object(mm_api.time, "sleep") as sleep:
+            try:
+                return client, sleep, client.wait_job("job")
+            except MigrationError as error:
+                return client, sleep, error
+
+    def test_a_dropped_connection_between_polls_is_waited_out_and_the_job_completes(self):
+        client, sleep, job = self.wait([ConnectionResetError("reset"), OSError("unreachable"), "in_progress", "success"])
+        self.assertEqual((job["status"], client.polls), ("success", 4))
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [2, 4, 1])  # 1 is the poll interval
+
+    def test_a_gateway_error_is_retried_like_a_dropped_connection(self):
+        client, _, job = self.wait([MigrationError("mattermost_api_error", status=502), "success"])
+        self.assertEqual((job["status"], client.polls), ("success", 2))
+
+    def test_an_answer_that_will_never_be_better_is_not_retried(self):
+        for error in (MigrationError("mattermost_api_error", status=401), MigrationError("mattermost_api_error", status=404),
+                      ValueError("not json")):
+            with self.subTest(error=repr(error)):
+                client = Flaky([error])
+                with clock(*range(100)), patch.object(mm_api.time, "sleep"):
+                    with self.assertRaises(type(error)):
+                        client.wait_job("job")
+                self.assertEqual(client.polls, 1)
+
+    def test_a_connection_that_never_returns_ends_as_a_job_that_may_still_run(self):
+        client, sleep, error = self.wait([OSError("down")])
+        self.assertEqual((error.code, error.details["job_id"], error.details["reason"]),
+                         ("native_import_pending", "job", "connection_lost"))
+        self.assertEqual(client.polls, mm_api.POLL_RETRIES + 1)
+        pauses = [call.args[0] for call in sleep.call_args_list]
+        self.assertEqual((pauses[:4], max(pauses)), ([2, 4, 8, 16], mm_api.POLL_PAUSE))
+
+    def test_the_last_known_state_is_kept_when_the_connection_is_lost(self):
+        _, _, error = self.wait(["in_progress", OSError("down")])
+        self.assertEqual(error.details["status"], "in_progress")
+
+
 class OwnedJob(unittest.TestCase):
     def client(self, failure, native_socket=None):
         client = Mock(native_socket=native_socket)
@@ -67,6 +123,40 @@ class OwnedJob(unittest.TestCase):
         with self.assertRaisesRegex(MigrationError, "native_import_pending"):
             importer.wait_owned_job(client, "job")
         client.cancel_job.assert_not_called()
+
+    def test_a_connection_lost_for_good_on_the_public_route_never_cancels_the_job(self):
+        for failure in (OSError("down"), ConnectionResetError("reset"), ValueError("garbled answer"),
+                        MigrationError("mattermost_api_error", status=503)):
+            with self.subTest(failure=type(failure).__name__):
+                client = self.client(failure)
+                with self.assertRaises(MigrationError) as caught:
+                    importer.wait_owned_job(client, "job")
+                self.assertEqual((caught.exception.code, caught.exception.details["job_id"]),
+                                 ("native_import_pending", "job"))
+                client.cancel_job.assert_not_called()
+
+    def test_a_job_the_server_reports_as_failed_is_not_cancelled_again(self):
+        client = self.client(MigrationError("native_import_failed", job_id="job", status="error"))
+        with self.assertRaisesRegex(MigrationError, "native_import_failed"):
+            importer.wait_owned_job(client, "job")
+        client.cancel_job.assert_not_called()
+
+    def test_a_lost_connection_leaves_a_receipt_that_names_the_job(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run = Path(temporary) / "run"
+            run.mkdir()
+            path = Path(temporary) / "native.zip"
+            path.write_bytes(b"synthetic native archive")
+            bundle = {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            client = NativeClient("pending")
+            client.wait_job = Mock(side_effect=ConnectionResetError("reset"))
+            client.cancel_job = Mock(side_effect=AssertionError("a healthy job must not be cancelled"))
+            native = Mock()
+            native.process.return_value = {"id": "fresh-job", "status": "pending"}
+            with self.assertRaises(MigrationError) as caught:
+                importer._native_job(client, native, bundle, run, None, {"operator_id": "o"}, Mock())
+            self.assertEqual(caught.exception.code, "native_import_pending")
+            self.assertEqual(json.loads((run / "pending.json").read_text())["job_id"], "fresh-job")
 
     def test_an_interrupt_still_cancels_the_job_it_owns(self):
         client = self.client(KeyboardInterrupt())

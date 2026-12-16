@@ -482,9 +482,6 @@ class NativeClientDecision(unittest.TestCase):
 
 
 class WaitOwnedJobFailures(unittest.TestCase):
-    def test_timeout_waits_for_cancellation_ack_before_propagating(self):
-        self.assert_cancelled_before_raise(subprocess.TimeoutExpired("native", 1))
-
     def test_interrupt_waits_for_cancellation_ack_before_propagating(self):
         self.assert_cancelled_before_raise(KeyboardInterrupt())
 
@@ -510,7 +507,7 @@ class WaitOwnedJobFailures(unittest.TestCase):
         from slack_cli.importer import wait_owned_job
         class Client:
             def wait_job(self, job_id, progress=None):
-                raise TimeoutError("native deadline")
+                raise KeyboardInterrupt()
             def cancel_job(self, job_id):
                 raise RuntimeError("cancellation unavailable")
         with self.assertRaisesRegex(ValueError, "native_import_cancel_failed") as caught:

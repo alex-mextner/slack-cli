@@ -58,6 +58,32 @@ def _decode_response(method, path, content):
 
 PUBLIC_WAIT = 3600
 MAINTENANCE_WAIT = 24 * 3600
+# A poll that fails because the connection or a proxy in front of the server does is retried,
+# pausing 2, 4, 8 ... seconds up to POLL_PAUSE, for this many polls in a row (about 4.5 minutes).
+POLL_RETRIES = 12
+POLL_PAUSE = 30
+
+
+def _transient(error):
+    """A failure of the connection or of a gateway in front of the server, not of the job."""
+    if isinstance(error, (OSError, http.client.HTTPException)):
+        return True
+    return (isinstance(error, MigrationError) and error.code == "mattermost_api_error"
+            and (error.details.get("status") or 0) >= 500)
+
+
+def _lost(error, failures, job_id, status):
+    """Count one more failed poll and pause; raise when it is not transient or has gone on too long.
+
+    Giving up is reported as a job that may still be running, never as a failure of the job.
+    """
+    if not _transient(error):
+        raise error
+    if failures >= POLL_RETRIES:
+        raise MigrationError("native_import_pending", job_id=job_id, status=status,
+                             reason="connection_lost") from error
+    time.sleep(min(2 ** (failures + 1), POLL_PAUSE))
+    return failures + 1
 
 
 def _report(progress, event):
@@ -265,9 +291,14 @@ class Mattermost:
         # The isolated maintenance server is torn down when the wait ends, so it may
         # wait much longer than a client of the public service that can come back later.
         timeout = timeout or (MAINTENANCE_WAIT if self.native_socket else PUBLIC_WAIT)
-        deadline, previous, status = time.monotonic() + timeout, None, None
+        deadline, previous, status, failures = time.monotonic() + timeout, None, None, 0
         while time.monotonic() < deadline:
-            job = self.request("GET", "/jobs/" + job_id)
+            try:
+                job = self.request("GET", "/jobs/" + job_id)
+            except Exception as error:
+                failures = _lost(error, failures, job_id, status)
+                continue
+            failures = 0
             status = job.get("status")
             if status != previous:
                 progress = _report(progress, {
