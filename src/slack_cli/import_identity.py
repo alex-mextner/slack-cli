@@ -227,15 +227,18 @@ def resolve_identities(archive, targets, identity_map=None):
 
 
 def unconfirmed_matches(users):
-    """Authors bound to an existing active account only by the email the archive claims.
+    """Authors bound to an existing account only by the email the archive claims.
 
     The archive is unauthenticated input: whoever hands it over can write any email into
     it, so such a match must be confirmed by a person before any history is attributed.
+    A deactivated account is no exception: it still carries a real person's name, and the
+    history appears under it as soon as it is reactivated.
     """
     return [
-        {"slack_id": uid, "username": user["username"], "email": user["email"]}
+        {"slack_id": uid, "username": user["username"], "email": user["email"],
+         **({"deactivated": True} if user["disabled"] else {})}
         for uid, user in sorted(users.items())
-        if user.get("basis") == "archive_email" and not user["disabled"]
+        if user.get("basis") == "archive_email"
     ]
 
 

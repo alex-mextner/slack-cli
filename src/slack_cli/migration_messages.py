@@ -35,7 +35,7 @@ FRIENDLY = {
     "identity_username_collision": "A new historical account would take a username that already exists. Map the Slack ID to the existing account in the identity map, or choose another username.",
     "identity_email_collision": "A new account would use an email address that already belongs to another account. Map the Slack ID to that account in the identity map.",
     "identity_username_not_found": "The identity map names a Mattermost username that does not exist. Check its spelling. To create a disabled historical account with that username, add \"new\": true to its row.",
-    "identity_match_unconfirmed": "Some authors are matched to existing active accounts only by the email the archive records, and anyone who handled the file could have edited it. Check the matches listed in the preview, then confirm them (--confirm-identity-matches, or the checkbox in the window) or name those accounts in an identity map.",
+    "identity_match_unconfirmed": "Some authors are matched to existing accounts (deactivated ones too) only by the email the archive records, and anyone who handled the file could have edited it. Check the matches listed in the preview, then confirm them (--confirm-identity-matches, or the checkbox in the window) or name those accounts in an identity map.",
     "server_import_plan_digest_required": "Run the preview first. After reviewing it, run --execute again with --plan-digest set to the plan_digest the preview printed.",
     "import_plan_digest_required": "Run the preview first. After reviewing it, run the import again with execute set and the plan_digest the preview printed.",
     "invalid_plan_digest": "The plan digest must be the 64 hexadecimal characters printed as plan_digest by the preview.",

@@ -57,13 +57,6 @@ class MatchBasis(Fixture):
         self.assertEqual(users["UONE"]["basis"], "identity_map")
         self.assertEqual([row["slack_id"] for row in unconfirmed_matches(users)], ["UTWO"])
 
-    def test_a_disabled_account_matched_by_email_needs_no_confirmation(self):
-        targets = self.fixture.targets()
-        targets[0] = {**targets[0], "delete_at": 5}
-        users = self.resolve(targets)
-        self.assertEqual(users["UONE"]["basis"], "archive_email")
-        self.assertEqual([row["slack_id"] for row in unconfirmed_matches(users)], ["UTWO"])
-
     def test_historical_and_new_accounts_are_never_listed(self):
         history = {"id": "m5", "username": "slack-uone", "delete_at": 1,
                    "email": "uone.ttest01@slack-import.invalid"}

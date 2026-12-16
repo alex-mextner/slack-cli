@@ -216,10 +216,10 @@ function renderIdentityConfirmation(result, preview) {
     $("confirm-identities").checked=false;
     $("identity-confirm-count").textContent="The archive can be edited by anyone who handled the file. "+
       (waiting.length===1?"This person is":"These "+waiting.length+" people are")+
-      " matched to an existing active account only by the email it records:";
+      " matched to an existing account only by the email it records:";
     $("identity-confirm-list").replaceChildren(...waiting.map(item=>{
       const row=document.createElement("li");
-      row.textContent=item.slack_id+" → "+item.username+" ("+item.email+")";return row;
+      row.textContent=item.slack_id+" → "+item.username+" ("+item.email+(item.deactivated?", deactivated account":"")+")";return row;
     }));
     renderedConfirmDigest=result.plan_digest;
   }
