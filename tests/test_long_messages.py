@@ -38,6 +38,16 @@ class Limited(EmptyDestination):
         return value
 
 
+class StatedLimit(unittest.TestCase):
+    def test_what_the_server_states_is_trusted_only_when_it_is_a_whole_number(self):
+        from slack_cli.migration_common import post_limit
+        self.assertEqual((post_limit({"MaxPostSize": "4000"}), post_limit({"MaxPostSize": "16383"})), (4000, 16383))
+        for value in (None, "", "0", "-5", "12.5", "\u00b2", "abc", 4000):
+            with self.subTest(value=value):
+                self.assertEqual(post_limit({"MaxPostSize": value}), NATIVE_POST_LIMIT)
+        self.assertEqual(post_limit({}), NATIVE_POST_LIMIT)
+
+
 class Preview(unittest.TestCase):
     def setUp(self):
         self.fixture = test_importer.ImportTests("test_inspection_is_self_contained")

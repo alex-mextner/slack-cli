@@ -20,7 +20,7 @@ def post_limit(config):
     An answer that is not a positive whole number is not trusted.
     """
     value = config.get("MaxPostSize")
-    return int(value) if isinstance(value, str) and value.isdigit() and int(value) > 0 else NATIVE_POST_LIMIT
+    return int(value) if isinstance(value, str) and value.isdecimal() and int(value) > 0 else NATIVE_POST_LIMIT
 
 
 class MigrationError(ValueError):
