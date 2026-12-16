@@ -31,10 +31,22 @@ def verify_accounts(client, before):
     return len(before)
 
 
+def archived_channels(plans):
+    """The Slack conversations that are imported as archived channels.
+
+    Mattermost does not add members to an archived channel, so none is added and the access
+    to it is not verified: its history is imported and stays readable to administrators, and
+    to whoever it is unarchived for. The preview lists these channels so nothing surprises.
+    """
+    return [{"channel_id": plan["source_id"], "channel_name": plan["name"], "members": len(plan["members"])}
+            for plan in sorted(plans.values(), key=lambda row: row["source_id"])
+            if plan["kind"] == "channel" and plan.get("archived")]
+
+
 def membership_changes(client, plans, users):
     result = []
     for plan in sorted(plans.values(), key=lambda row: row["source_id"]):
-        if plan["kind"] != "channel":
+        if plan["kind"] != "channel" or plan.get("archived"):
             continue
         current = ({item["user_id"] for item in client.members(plan["target_id"])}
                    if plan.get("target_id") else set())

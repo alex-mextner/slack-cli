@@ -158,7 +158,7 @@ def user_records(users, channels):
             continue
         teams = defaultdict(list)
         for channel in channels.values():
-            if channel["kind"] == "channel" and uid in channel["members"]:
+            if channel["kind"] == "channel" and uid in channel["members"] and not channel.get("archived"):
                 teams[channel["team"]].append(
                     {"name": channel["name"], "roles": "channel_user"}
                 )

@@ -18,7 +18,8 @@ from .import_target import (
     verify_channel_workspaces,
     verify_source_bindings,
 )
-from .import_memberships import (membership_plan, apply_memberships, protected_accounts, verify_accounts)
+from .import_memberships import (
+    archived_channels, membership_plan, apply_memberships, protected_accounts, verify_accounts)
 from .import_updates import plan_updates, apply_updates
 from .import_verify import verify_import
 from .import_emoji_target import prepare_emoji, verify_emoji
@@ -207,6 +208,9 @@ class ImportSession:
                 if c.get("fallback_from_group_dm")
             ],
         }
+        archived = archived_channels(self.channels)
+        if archived:
+            result["archived_channels"] = archived
         result["plan_digest"] = _plan_digest(result)
         return result
 

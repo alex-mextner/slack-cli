@@ -83,6 +83,18 @@ def _verify_files(client, archive, row, post, cache):
     return len(wanted)
 
 
+def _check_access(client, plan, users):
+    actual = {row["user_id"] for row in client.members(plan["target_id"])}
+    expected = {users[uid]["id"] for uid in plan["members"]}
+    active = {users[uid]["id"] for uid in plan["members"] if not users[uid]["disabled"]}
+    if plan["kind"] == "direct":
+        require(actual == expected, "direct_access_mismatch")
+    elif plan["type"] == "P":
+        require(actual <= expected and active <= actual, "private_access_mismatch")
+    else:
+        require(active <= actual, "public_membership_missing")
+
+
 def verify_access(client, plans, users):
     count = 0
     for plan in plans.values():
@@ -91,17 +103,9 @@ def verify_access(client, plans, users):
             "destination_channel_missing",
             channel_id=plan["source_id"],
         )
-        actual = {row["user_id"] for row in client.members(plan["target_id"])}
-        expected = {users[uid]["id"] for uid in plan["members"]}
-        active = {
-            users[uid]["id"] for uid in plan["members"] if not users[uid]["disabled"]
-        }
-        if plan["kind"] == "direct":
-            require(actual == expected, "direct_access_mismatch")
-        elif plan["type"] == "P":
-            require(actual <= expected and active <= actual, "private_access_mismatch")
-        else:
-            require(active <= actual, "public_membership_missing")
+        if plan["kind"] == "channel" and plan.get("archived"):
+            continue  # an archived channel takes no members, so there is no access to expect
+        _check_access(client, plan, users)
         count += 1
     return count
 
