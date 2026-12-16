@@ -196,34 +196,10 @@ def main(argv=None):
             return 1
 
 
-# Kept as small source-compatible helpers for earlier archive readers.
+# Kept for callers of the earlier archive reader.
 def inspect(path):
     from .archive_input import inspect_archive
     return inspect_archive(path)
-
-
-def digest(path):
-    from .migration_common import digest_file
-    return digest_file(path)
-
-
-def converter_dir():
-    return Path(__file__).parent
-
-
-def read_json(archive, name):
-    info = archive.getinfo(PREFIX + name)
-    if info.file_size > MAX_LINE:
-        raise ValueError("oversized metadata")
-    return json.loads(archive.read(info))
-
-
-def message_lines(archive):
-    with archive.open(PREFIX + "messages.jsonl") as stream:
-        while raw := stream.readline(MAX_LINE + 1):
-            if len(raw) > MAX_LINE:
-                raise ValueError("oversized message")
-            yield raw
 
 
 if __name__ == "__main__":
