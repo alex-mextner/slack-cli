@@ -108,6 +108,14 @@ def safe_error_details(exc):
     return public_value(chosen)
 
 
+def _channel_list(value):
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(item, str) and re.fullmatch(r"[a-z0-9]{26}", item) for item in value):
+        raise ValueError("Choose existing channels from the preview's list.")
+    return sorted(set(value)) or None
+
+
 class MigrationJobs:
     def __init__(self, store, *, root=None, initial_archive=None):
         self.store = store
@@ -172,6 +180,7 @@ class MigrationJobs:
             # A confirmation applies to this start only; it is never remembered.
             confirmed = parameters.pop("confirm_identity_matches", False)
             private = parameters.pop("confirm_private_additions", False)
+            channels = parameters.pop("confirm_channel_adoption", None)
             self.parameters = parameters
             self.cancelled.clear()
             self._new_log(kind)
@@ -181,7 +190,7 @@ class MigrationJobs:
             if kind == "handoff":
                 self.job["operator_plan"] = operator_plan
             self._persist()
-            self.worker = threading.Thread(target=self._run, args=(kind, parameters, confirmed, private),
+            self.worker = threading.Thread(target=self._run, args=(kind, parameters, confirmed, private, channels),
                                            name="slack-cli-migration", daemon=True)
             self.worker.start()
 
@@ -200,10 +209,13 @@ class MigrationJobs:
 
     def _parameters(self, values):
         allowed = ("workspace", "scope", "output", "server_url", "team", "archive", "source", "identity_map",
-                   "allow_missing_attachments", "confirm_identity_matches", "confirm_private_additions", "ssh_host", "ssh_user",
+                   "allow_missing_attachments", "confirm_identity_matches", "confirm_private_additions", "confirm_channel_adoption",
+                   "declined_channels", "ssh_host", "ssh_user",
                    "ssh_port", "ssh_directory")
         result = dict(self.parameters)
         result.update({key: values[key] for key in allowed if key in values})
+        for key in ("confirm_channel_adoption", "declined_channels"):
+            result[key] = _channel_list(result.get(key))
         self._source_choice(result)
         if result["scope"] not in ("dm", "all"):
             raise ValueError("Choose personal conversations or all available conversations.")
@@ -226,13 +238,16 @@ class MigrationJobs:
         result = self.job.get("result", {})
         if result.get("requires_operator") or not result.get("plan_digest"):
             raise ValueError("This archive needs the managed server operator before import.")
-        binding = ("source", "archive", "server_url", "team", "workspace", "identity_map")
+        binding = ("source", "archive", "server_url", "team", "workspace", "identity_map", "declined_channels")
         if any(parameters.get(key) != self.parameters.get(key) for key in binding):
             raise ValueError("The import settings changed. Prepare a fresh preview first.")
         if result.get("unconfirmed_identity_matches") and parameters.get("confirm_identity_matches") is not True:
             raise ValueError("Check the accounts matched by the archive's email before importing.")
         if result.get("private_channel_additions") and parameters.get("confirm_private_additions") is not True:
             raise ValueError("Check the people who will be added to private channels that already exist before importing.")
+        listed = {row["channel_id"] for row in result.get("adoption_candidates") or []}
+        if listed != set(parameters.get("confirm_channel_adoption") or []):
+            raise ValueError("Check each existing channel the preview lists, or decline it, before importing.")
 
     def _new_log(self, kind):
         descriptor, name = tempfile.mkstemp(prefix="slack-cli-" + kind + "-", suffix=".log")
@@ -253,7 +268,7 @@ class MigrationJobs:
             self._persist()
             self._log(cleaned)
 
-    def _run(self, kind, parameters, confirmed=False, private=False):
+    def _run(self, kind, parameters, confirmed=False, private=False, channels=None):
         try:
             if kind == "handoff":
                 self._transfer(parameters)
@@ -264,7 +279,7 @@ class MigrationJobs:
                 if kind == "export":
                     self._finish_export(archive)
                     return
-            self._import(kind == "import", self.parameters, confirmed, private)
+            self._import(kind == "import", self.parameters, confirmed, private, channels)
         except Exception as exc:
             self._failed(exc)
 
@@ -294,7 +309,7 @@ class MigrationJobs:
             self._persist()
             self._log({"stage": "exported", "status": status, "messages": summary["messages"]})
 
-    def _import(self, execute, parameters, confirmed=False, private=False):
+    def _import(self, execute, parameters, confirmed=False, private=False, channels=None):
         from .archive_input import inspect_archive
         from .importer import import_archive
         archive = Path(parameters["archive"])
@@ -309,7 +324,9 @@ class MigrationJobs:
                                 allow_missing_attachments=parameters.get("allow_missing_attachments", False),
                                 expected_plan_digest=parameters.get("expected_plan_digest") if execute else None,
                                 confirm_identity_matches=confirmed and execute,
-                                confirm_private_additions=private and execute)
+                                confirm_private_additions=private and execute,
+                                confirm_channel_adoption=channels if execute else None,
+                                declined_channels=parameters.get("declined_channels"))
         if result.get("source_updates") and not result.get("server_command"):
             result["server_command"] = server_import_command(UNTRANSFERRED, parameters["team"])
             result["server_command_note"] = UNTRANSFERRED_NOTE

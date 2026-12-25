@@ -111,7 +111,7 @@ class OperatorStagingTests(unittest.TestCase):
         client = SimpleNamespace(origin="https://synthetic.invalid", token="synthetic-token",
                                  request=lambda *arguments: [])
         drop = IsolatedWorker()
-        def preview(archive, team, upstream, api, progress, mapping, state, execute, missing):
+        def preview(archive, team, upstream, api, progress, mapping, state, execute, missing, declined=None):
             self.assertTrue(drop.dropped)
             self.assertEqual(Path(archive).read_bytes(), original)
             self.source.unlink()

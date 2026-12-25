@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from slack_cli import cli, cli_actions
 from slack_cli.migration_common import MigrationError
+from slack_cli.operator_remote import remote_command
 
 DIGEST = "a" * 64
 CREDENTIAL = {"access_token": "synthetic"}
@@ -170,6 +171,27 @@ class ServerImportCommand(unittest.TestCase):
         with self.assertRaisesRegex(MigrationError, "invalid_plan_digest"):
             remote_command("/srv/private/archive.zip", host="operator-host", execute=True,
                            expected_plan_digest="x; rm -rf /")
+
+
+class ChannelChoices(unittest.TestCase):
+    def test_the_remote_command_carries_every_choice(self):
+        command = remote_command("/srv/private/archive.zip", host="operator-host", execute=True, expected_plan_digest=DIGEST,
+                                 confirm_channel_adoption=["b" * 26, "a" * 26], declined_channels=["c" * 26])[-1]
+        self.assertIn(" --confirm-channel-adoption " + "a" * 26 + " --confirm-channel-adoption " + "b" * 26
+                      + " --decline-channel " + "c" * 26, command)
+        preview = remote_command("/srv/private/archive.zip", host="operator-host", confirm_channel_adoption=["all"],
+                                 declined_channels=["c" * 26])[-1]
+        self.assertNotIn("--confirm-channel-adoption", preview)
+        self.assertIn("--decline-channel " + "c" * 26, preview)
+        with self.assertRaisesRegex(ValueError, "invalid_channel_id"):
+            remote_command("/srv/private/archive.zip", host="operator-host", declined_channels=["$(id)"])
+
+    def test_the_rerun_hint_asks_for_the_listed_channels(self):
+        ns = cli.parser().parse_args(["import", "a.zip", "--plan-digest", DIGEST])
+        preview = {"adoption_candidates": [{"channel_id": "a" * 26}]}
+        self.assertIn("--confirm-channel-adoption all (after checking the 1 channel", cli_actions._flags_still_needed(preview, ns))
+        ns = cli.parser().parse_args(["import", "a.zip", "--plan-digest", DIGEST, "--confirm-channel-adoption", "all"])
+        self.assertEqual(cli_actions._flags_still_needed(preview, ns), "")
 
 
 if __name__ == "__main__":

@@ -117,6 +117,19 @@ class WizardJobTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.jobs.start("import",{})
 
+    def test_only_exactly_the_listed_channels_start_an_import_and_the_choice_is_passed_on(self):
+        self.jobs.job["result"]["adoption_candidates"]=[{"channel_id":letter*26} for letter in "ab"]
+        for chosen in (None,["a"*26],["a"*26,"b"*26,"c"*26]):
+            with self.subTest(chosen=chosen),self.assertRaisesRegex(ValueError,"Check each existing channel"):
+                self.jobs.start("import",{"confirm_channel_adoption":chosen})
+        with self.assertRaisesRegex(ValueError,"Choose existing channels"):
+            self.jobs.start("import",{"confirm_channel_adoption":"all"})
+        with patch.object(self.jobs,"_import") as run:
+            self.jobs.start("import",{"confirm_channel_adoption":["b"*26,"a"*26]})
+            self.jobs.worker.join(timeout=5)
+        self.assertEqual(run.call_args.args[-1],["a"*26,"b"*26])
+        self.assertNotIn("confirm_channel_adoption",self.jobs.parameters)
+
     def test_a_preview_without_such_matches_imports_without_the_check(self):
         run=self.start_import({})
         self.assertFalse(run.call_args.kwargs["confirm_identity_matches"])

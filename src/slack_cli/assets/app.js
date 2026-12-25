@@ -15,6 +15,7 @@ let statusEpoch = 0;
 let renderedIdentityDigest = null;
 let renderedConfirmDigest = null;
 let renderedPrivateDigest = null;
+let renderedAdoptionDigest = null;
 const stages = {
   starting:"Starting", inventory:"Finding available conversations", members:"Checking members",
   history:"Exporting messages", threads:"Saving thread replies", reactions:"Saving reactions",
@@ -81,6 +82,7 @@ function fields(strict=false) {
     team:$("team").value.trim(),
     allow_missing_attachments:$("allow-missing").checked,identity_map:null,
     confirm_identity_matches:$("confirm-identities").checked,confirm_private_additions:$("confirm-private").checked,
+    confirm_channel_adoption:[...document.querySelectorAll("#adoption-confirm-list input:checked")].map(node=>node.value),
     ssh_host:$("ssh-host").value.trim(),ssh_user:$("ssh-user").value.trim(),
     ssh_port:$("ssh-port").value.trim()?Number($("ssh-port").value):null,ssh_directory:$("ssh-directory").value.trim(),
   };
@@ -257,6 +259,34 @@ function renderPrivateConfirmation(result, preview) {
   }
   return !$("confirm-private").checked;
 }
+function adoptionRow(item, activity) {
+  const row=document.createElement("li"),label=document.createElement("label"),box=document.createElement("input");
+  const text=document.createElement("span"),decline=document.createElement("button");
+  label.className="missing-choice";box.type="checkbox";box.value=item.channel_id;box.disabled=!!item.problem;
+  const seen=activity?.[item.channel_id]||{};
+  const created=seen.created_at?", made "+new Date(seen.created_at).toLocaleDateString("en-US"):"";
+  text.textContent="#"+item.name+" ("+(item.private?"private":"public")+", "+item.reason+created+
+    (seen.posts==null?"":", posts: "+seen.posts)+")"+(item.problem?" — cannot hold this conversation, decline it":"");
+  box.addEventListener("change",()=>renderPreview(latest.job));
+  label.append(box,text);
+  decline.type="button";decline.className="button secondary";decline.textContent="Use a new channel instead";
+  decline.setAttribute("aria-label","Use a new channel instead of "+item.name);
+  decline.addEventListener("click",()=>start("prepare",{declined_channels:[...(latest.parameters.declined_channels||[]),item.channel_id]}));
+  row.append(label,decline);return row;
+}
+function renderAdoptionConfirmation(result, preview) {
+  const waiting=result.adoption_candidates||[];
+  const needed=preview&&!result.requires_operator&&waiting.length>0;
+  $("adoption-confirm").hidden=!needed;
+  if (!needed) {$("adoption-confirm-list").replaceChildren();renderedAdoptionDigest=null;return false;}
+  if (result.plan_digest!==renderedAdoptionDigest) {
+    $("adoption-confirm-count").textContent=(waiting.length===1?"One channel already carries":waiting.length+" channels already carry")+
+      " this archive's import marker but holds none of its messages. An interrupted import leaves such channels, and any member can make one.";
+    $("adoption-confirm-list").replaceChildren(...waiting.map(item=>adoptionRow(item,result.adoption_activity)));
+    renderedAdoptionDigest=result.plan_digest;
+  }
+  return document.querySelectorAll("#adoption-confirm-list input:checked").length!==waiting.length;
+}
 function operatorResult(job) {
   return job.result || job.operator_plan || job.error_details || {};
 }
@@ -328,8 +358,9 @@ function renderPreview(job) {
   const missing=result.missing_attachments||0;
   const unconfirmed=renderIdentityConfirmation(result,preview);
   const unreviewed=renderPrivateConfirmation(result,preview);
+  const undecided=renderAdoptionConfirmation(result,preview);
   $("execute-import").hidden=!preview||operator;
-  $("execute-import").disabled=!!conflicts||(missing>0&&!$("allow-missing").checked)||unconfirmed||unreviewed;
+  $("execute-import").disabled=!!conflicts||(missing>0&&!$("allow-missing").checked)||unconfirmed||unreviewed||undecided;
   $("import-review").hidden=!preview||operator;
   renderOperator(job,result);
   renderFallbacks(result,preview);
@@ -493,11 +524,11 @@ async function startValues(kind) {
   if (values.source==="slack") values.archive="";
   return values;
 }
-async function start(kind) {
+async function start(kind, extra={}) {
   statusEpoch+=1;
   try {
     rememberFields();$("flash").hidden=true;
-    await api("/api/start",{...await startValues(kind),kind});
+    await api("/api/start",{...await startValues(kind),...extra,kind});
     await refresh();$("progress-card").scrollIntoView({behavior:"smooth",block:"start"});
   } catch (error) {showFlash(error.message,true);}
 }
