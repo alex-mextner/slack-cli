@@ -81,7 +81,7 @@ FRIENDLY = {
     "unsupported_archive_format": "This file is not a Slack archive made by slack-cli export. Export it again with slack-cli.",
     "unsupported_archive_version": "This archive was made by a newer or unsupported version of slack-cli. Update slack-cli or export it again.",
     "archive_message_count_mismatch": "The archive's message count does not match its messages, so it is damaged or was edited. Export it again.",
-    "archive_messages_too_large": "The archive's message list is larger than 1 GiB. Export fewer conversations at a time.",
+    "archive_messages_too_large": "The archive holds more than 500,000 messages or 512 MiB of message data, the most one run can plan in memory. Export fewer conversations at a time (--channel ID, repeated) and import the archives one after another: they join in the same Mattermost channels.",
     "attachment_digest_mismatch": "An attachment does not match the checksum recorded in the archive, so it is damaged or was edited. Export it again.",
     "attachment_size_mismatch": "An attachment is not the size recorded in the archive, so it is damaged or was edited. Export it again.",
     "orphan_thread": "A reply's thread root is missing from the archive, so the thread cannot be imported faithfully. Run slack-cli inspect to list the affected replies, then export again.",

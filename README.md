@@ -39,6 +39,8 @@ The archive includes public and private channels accessible to the authorized ac
 
 Exports save private checkpoints next to the output. An interruption retains pagination and file progress. Re-running the same command resumes that checkpoint. Without `--output` the file name comes from the workspace, the scope and the selected conversations, so that holds for a command that names no file too; a finished archive keeps its name and the next export gets the next number. A **new export** uses a new output path and a new snapshot cutoff; an existing archive is never overwritten.
 
+One archive may hold up to 500,000 messages and 512 MiB of message data; attachments do not count. A run holds the history in memory (measured with 200,000 messages: 1.1 GiB for the preview, 1.7 GiB for the import; about 4.5 GiB at the limit), so a larger archive is refused with `archive_messages_too_large` before its messages are read. Split a larger workspace with repeated `--channel ID` options and import the archives one after another.
+
 Slack can withhold deleted files, externally hosted files, history outside account access or retention, and some reaction actors. The archive records those limitations and unavailable items. A partial export is explicitly marked; it cannot silently become a complete archive. Tokens are sent only to the intended Slack API or permitted Slack file host.
 
 ## Import into Mattermost

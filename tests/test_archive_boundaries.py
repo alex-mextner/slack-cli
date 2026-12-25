@@ -92,7 +92,7 @@ class ArchiveBoundaryTests(unittest.TestCase):
         self.assertEqual([row for row in parsed if b'channel_id' in row], [])
 
     def test_declared_message_count_must_fit_the_inventory_before_parsing(self):
-        self.fixture.manifest['message_count'] = 10**9
+        self.fixture.manifest['message_count'] = 400_000
         self.fixture.write()
         parsed = []
         original = archive_input.parse_json
