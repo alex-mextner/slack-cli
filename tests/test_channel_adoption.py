@@ -141,15 +141,43 @@ class ChannelAdoption(unittest.TestCase):
             self.run_import(server, True, expected_plan_digest=digest)
 
     def stopped(self, server):
-        """The preview and the execution both stop on the channels nothing vouches for, before any change."""
+        """The preview lists the channels nothing vouches for, and the reviewed plan alone does not run, before any change."""
         calls = len(server.calls)
-        with self.assertRaises(MigrationError) as preview:
-            self.run_import(server, False)
+        preview = self.run_import(server, False)
         with patch.object(importer, "_execute", side_effect=Passed), self.assertRaises(MigrationError) as execution:
-            self.run_import(server, True, expected_plan_digest=DIGEST)
-        self.assertEqual(execution.exception.code, preview.exception.code)
+            self.run_import(server, True, expected_plan_digest=preview["plan_digest"])
+        self.assertEqual(execution.exception.details["channel_ids"],
+                         [row["channel_id"] for row in preview["adoption_candidates"]])
         self.assertTrue(all(method == "GET" for method, _ in server.calls[calls:]))
-        return preview.exception
+        return execution.exception
+
+    def test_confirmed_leftovers_are_used_and_a_member_posting_meanwhile_changes_nothing(self):
+        server = Server(self.fixture.targets())
+        self.interrupted_run(server)
+        preview = self.run_import(server, False)
+        ids = [row["id"] for row in server.channel_rows]
+        self.assertEqual([row["channel_id"] for row in preview["adoption_candidates"]], ids)
+        self.assertEqual(sorted(preview["adoption_activity"]), ids)
+        server.channel_rows[0]["total_msg_count"] = 7
+        server.add_post(server.channel_rows[0])
+        for confirmed in (ids, ["all"]):
+            with self.subTest(confirmed=confirmed), patch.object(importer, "_execute", side_effect=Passed), \
+                 self.assertRaises(Passed):
+                self.run_import(server, True, expected_plan_digest=preview["plan_digest"], confirm_channel_adoption=confirmed)
+
+    def test_one_leftover_is_accepted_and_another_declined_without_touching_mattermost(self):
+        server = Server(self.fixture.targets())
+        self.interrupted_run(server)
+        launch, ops = server.channel_rows
+        preview = self.run_import(server, False, declined_channels=[ops["id"]])
+        self.assertEqual([row["channel_id"] for row in preview["adoption_candidates"]], [launch["id"]])
+        plan = self.channel_plans(preview)
+        self.assertEqual((plan["CPUB002"]["name"], plan["CPUB002"]["target_id"]), (scoped("CPUB002"), None))
+        approved = {"expected_plan_digest": preview["plan_digest"], "confirm_channel_adoption": [launch["id"]]}
+        with self.assertRaisesRegex(MigrationError, "import_plan_changed"):
+            self.run_import(server, True, **approved)  # the same choice must be made again, never forgotten
+        with patch.object(importer, "_execute", side_effect=Passed), self.assertRaises(Passed):
+            self.run_import(server, True, declined_channels=[ops["id"]], **approved)
 
     def channel_plans(self, plan):
         return {row["source_id"]: row for row in plan["channel_plan"]}
@@ -163,7 +191,7 @@ class ChannelAdoption(unittest.TestCase):
         for row in (launch, ops):
             self.assertIn("#" + row["name"] + " (" + row["id"] + "): no recorded creator, holds no post of this archive",
                           str(error))
-        for way_out in ("rename", "delete", "run the same command again"):
+        for way_out in ("--confirm-channel-adoption", "--decline-channel", "checkboxes in the window"):
             self.assertIn(way_out, str(error))
         self.assertEqual([row["name"] for row in server.channel_rows], ["launch", "ops"])  # no second copy was planned
 
@@ -181,7 +209,7 @@ class ChannelAdoption(unittest.TestCase):
         server.jobs = []  # it ended: now the channels are what they look like
         self.assertEqual(self.stopped(server).code, "channel_adoption_unconfirmed")
 
-    def test_deleting_a_leftover_in_the_app_only_archives_it_and_the_stop_says_how_to_clear_it(self):
+    def test_a_leftover_archived_in_the_app_is_still_asked_about_and_said_to_be_archived(self):
         server = Server(self.fixture.targets())
         self.interrupted_run(server)
         for row in server.channel_rows:
@@ -190,8 +218,6 @@ class ChannelAdoption(unittest.TestCase):
         for row in server.channel_rows:
             self.assertIn("#" + row["name"] + " (" + row["id"] + "): archived, no recorded creator, holds no post of this archive",
                           str(error))
-        for remedy in ("URL name", "unarchive", "mmctl channel delete <team>:<name> --confirm", "only archives"):
-            self.assertIn(remedy, str(error))
 
     def test_renaming_or_deleting_the_leftovers_lets_the_rerun_start_fresh(self):
         for way in ("rename", "delete"):

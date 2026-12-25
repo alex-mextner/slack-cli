@@ -4,7 +4,8 @@ from types import SimpleNamespace
 import unittest
 
 from slack_cli.import_channels import channel_plans, channel_record
-from slack_cli.import_target import bind_channels, scan_posts, verify_channel_workspaces
+from slack_cli.import_target import (
+    adoption_candidates, bind_channels, require_confirmed_adoption, scan_posts, verify_channel_workspaces)
 from slack_cli.migration_common import MigrationError, timestamp
 
 WORKSPACE, SOURCE = "TEXAMPLE1", "CCANVAS01"
@@ -231,6 +232,7 @@ class ProvenanceTests(unittest.TestCase):
         bind_channels(self.client, self.archive, USERS, self.plans, TEAM)
         existing = scan_posts(self.client, WORKSPACE, self.plans)
         verify_channel_workspaces(self.client, self.archive, USERS, self.plans, TEAM, existing, operator_id=OWNER)
+        require_confirmed_adoption(adoption_candidates(self.plans), ())
         return self.plans[SOURCE]
 
     def test_a_scoped_channel_a_member_made_with_the_forged_purpose_is_not_adopted(self):

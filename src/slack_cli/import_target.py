@@ -81,12 +81,17 @@ def _creator_vouches(creator, operator_id, receives_posts):
     return creator == operator_id if creator else not receives_posts
 
 
-def _scoped_name(plan):
-    return ("slack-" + plan["workspace_id"].lower() + "-" + plan["source_id"].lower())[:64]
+# How many channels of the import's own names a conversation may have: one, and those a person declined.
+SCOPED_NAMES = 20
+
+
+def _scoped_names(plan):
+    base = ("slack-" + plan["workspace_id"].lower() + "-" + plan["source_id"].lower())[:64]
+    return [base, *(base[:61] + "-" + str(number) for number in range(2, SCOPED_NAMES + 1))]
 
 
 def _scoped_channel(plan, regular, team):
-    plan["name"] = _scoped_name(plan)
+    plan["name"] = _scoped_names(plan)[0]
     target = _channel_named(plan, regular, team, plan["name"])
     require(
         not target or _marks(target, plan["purpose"]),
@@ -177,34 +182,26 @@ def _scoped_history(client, archive, plan, regular, team):
     A plain channel that only its creator vouches for may be an ordinary one the importing administrator made, to which
     a member copied the marker after the history had gone to the scoped one. The history decides, not that channel.
     """
-    channel = _channel_named(plan, regular, team, _scoped_name(plan))
-    if channel is None or channel["id"] == plan["target_id"] or not _marks(channel, plan["purpose"]):
-        return None
-    return channel if _holds_archive_post(client, archive, plan["source_id"], channel) else None
+    for name in _scoped_names(plan):
+        channel = _channel_named(plan, regular, team, name)
+        if channel is None or channel["id"] == plan["target_id"] or not _marks(channel, plan["purpose"]):
+            continue
+        if _holds_archive_post(client, archive, plan["source_id"], channel):
+            return channel
+    return None
 
 
-def _scoped_vouched(plan, target, history, operator_id, receiving):
-    """Whether the scoped channel may be used: the history is in it, or no member made it, see _creator_vouches."""
-    return target is not None and (
-        history is not None or _creator_vouches(target.get("creator_id", ""), operator_id, plan["source_id"] in receiving))
+def _leftover(plan, channel):
+    """What a person needs to decide about a channel nothing vouches for: which it is and why it is asked about.
 
-
-def _leftover(channel_id, name, creator, archived):
-    """What the stop says about a channel: which it is, what it is called and why nothing vouches for it.
-
-    An archived channel keeps its name, so it is matched and stops the run like any other; the person must know.
+    An archived channel keeps its name, so it is matched like any other; the person must know.
     """
+    creator = channel.get("creator_id", "")
+    archived = bool(channel.get("delete_at"))
     who = "created by account " + creator if creator else "no recorded creator"
-    return {"channel_id": channel_id, "name": name,
+    return {"channel_id": channel["id"], "name": channel["name"], "source_id": plan["source_id"],
+            "team": plan.get("team", ""), "private": channel["type"] == "P", "creator": creator, "archived": archived,
             "reason": ("archived, " if archived else "") + who + ", holds no post of this archive"}
-
-
-def _found_leftover(plan):
-    """The channel the plan's marker found, as the stop names it. The older marker names no workspace: never listed."""
-    if plan.get("legacy_marker"):
-        return None
-    return _leftover(plan["target_id"], plan["name"], plan.get("destination_creator", ""),
-                     plan.get("destination_archived", False))
 
 
 def _adopt(client, plan, users):
@@ -214,19 +211,46 @@ def _adopt(client, plan, users):
     _require_fitting(client, plan, users)
 
 
-def _blocking_channels(found, target):
-    """The channels that keep a plan from being settled: the one its marker found, and the scoped one."""
-    rows = [found] if found else []
-    if target is not None and not (found and found["channel_id"] == target["id"]):
-        rows.append(_leftover(target["id"], target["name"], target.get("creator_id", ""), bool(target.get("delete_at"))))
-    return rows
+def _propose(client, plan, channel, users):
+    """Point a plan at a channel only a person can vouch for, and record what they are asked."""
+    row = _leftover(plan, channel)
+    plan["name"] = channel["name"]
+    _bind_target(client, plan, channel, users, vouched=False)
+    try:
+        _require_fitting(client, plan, users)
+    except MigrationError as misfit:
+        # Not an error yet: the person can decline this channel, and then it does not matter.
+        row["problem"] = misfit.code
+    plan["adoption"] = row
 
 
-def verify_channel_workspaces(client, archive, users, plans, team, posts, operator_id=None):
+def _own_channel(client, plan, regular, team, operator_id, receiving, declined, users):
+    """Settle a plan on the import's own channel names: a vouched or proposed channel, or a new one."""
+    for number, name in enumerate(_scoped_names(plan)):
+        channel = _scoped_channel(plan, regular, team) if number == 0 else _channel_named(plan, regular, team, name)
+        plan["name"] = name
+        if channel is None:
+            return
+        if channel["id"] in declined or not _marks(channel, plan["purpose"]):
+            continue
+        if _creator_vouches(channel.get("creator_id", ""), operator_id, receiving):
+            _bind_target(client, plan, channel, users)
+        else:
+            _propose(client, plan, channel, users)
+        return
+    raise MigrationError("channel_names_exhausted", channel_id=plan["source_id"])
+
+
+def verify_channel_workspaces(client, archive, users, plans, team, posts, operator_id=None, declined=()):
+    """Vouch for every channel found by its marker, or propose it to the person (plan["adoption"]).
+
+    An import that stopped part way leaves channels with the marker and no posts, and any member can write the
+    same purpose on a channel of their own. Such a channel is used only after require_confirmed_adoption;
+    a declined one is passed over, and the conversation gets a channel of its own.
+    """
     proven = _workspace_channel_proofs(archive, posts)
     receiving = {channel for channel, _ in archive.messages}
     changed = False
-    blocked = []
     regular = None
     for plan in plans.values():
         if not plan.get("needs_workspace_proof"):
@@ -238,26 +262,62 @@ def verify_channel_workspaces(client, archive, users, plans, team, posts, operat
             regular = client.channels()
         # The scoped channel comes first, and its posts were not scanned: they say where the history is.
         history = _scoped_history(client, archive, plan, regular, team)
-        if history is None and _vouched(plan, proven, operator_id, receiving):
+        if history is None and _vouched(plan, proven, operator_id, receiving) and plan["target_id"] not in declined:
             _adopt(client, plan, users)
             continue
         require(not plan.get("legacy_name_candidate"),
                 "legacy_channel_workspace_unverified", channel_id=plan["source_id"])
         plan.pop("needs_workspace_proof", None)
-        found = _found_leftover(plan)
-        plan.pop("target_id", None)
+        found_id = plan.pop("target_id")
+        found = next((row for row in regular if row["id"] == found_id), None)
         plan["legacy_namespace_fallback"] = True
-        target = _scoped_channel(plan, regular, team)
-        if _scoped_vouched(plan, target, history, operator_id, receiving):
-            _bind_target(client, plan, target, users)
+        if history is not None:
+            plan["name"] = history["name"]
+            _bind_target(client, plan, history, users)
+        # The older marker names no workspace, so the channel it found is never proposed.
+        elif found and not plan.get("legacy_marker") and found["id"] not in declined:
+            _propose(client, plan, found, users)
         else:
-            blocked.extend(_blocking_channels(found, target))
+            _own_channel(client, plan, regular, team, operator_id, plan["source_id"] in receiving, declined, users)
         changed = True
-    # An import that stopped part way leaves exactly such channels, and any member can write the same purpose
-    # on a channel of their own, so none is used and the person decides in Mattermost, see migration_messages.
-    require(not blocked, "channel_adoption_unconfirmed", channel_ids=[row["channel_id"] for row in blocked],
-            count=len(blocked), unvouched_channels=blocked)
     return changed
+
+
+def adoption_candidates(plans):
+    return sorted((plan["adoption"] for plan in plans.values() if "adoption" in plan), key=lambda row: row["channel_id"])
+
+
+def channel_activity(client, candidates):
+    """Shown beside the candidates, outside the reviewed plan: a member's post must not change what was approved."""
+    if not candidates:
+        return {}
+    known = {row["id"]: row for row in client.channels()}
+    return {row["channel_id"]: {"posts": known.get(row["channel_id"], {}).get("total_msg_count"),
+                                "created_at": known.get(row["channel_id"], {}).get("create_at")} for row in candidates}
+
+
+def require_confirmed_adoption(candidates, confirmed):
+    """Exactly the listed channels must be confirmed: a missing or an extra ID means another list was reviewed."""
+    listed = {row["channel_id"] for row in candidates}
+    chosen = listed if confirmed == "all" else set(confirmed or ())
+    waiting = [row for row in candidates if row["channel_id"] not in chosen]
+    require(not waiting, "channel_adoption_unconfirmed", channel_ids=[row["channel_id"] for row in waiting],
+            count=len(waiting), unvouched_channels=waiting)
+    require(chosen <= listed, "channel_adoption_mismatch", channel_ids=sorted(chosen - listed))
+    unfit = [row for row in candidates if row.get("problem")]
+    require(not unfit, "channel_adoption_unfit", channel_ids=[row["channel_id"] for row in unfit],
+            count=len(unfit), unvouched_channels=unfit)
+
+
+def channel_ids(values):
+    """Channel IDs a person typed or a window sent, or "all"."""
+    if values in (None, "all"):
+        return values
+    values = [values] if isinstance(values, str) else values
+    require(isinstance(values, (list, tuple, set)) and all(
+        isinstance(value, str) and (value == "all" or re.fullmatch(r"[a-z0-9]{26}", value)) for value in values),
+        "invalid_channel_id")
+    return "all" if "all" in values else sorted(set(values))
 
 
 def _bind_target(client, plan, target, users, *, vouched=True):

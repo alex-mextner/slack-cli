@@ -5,11 +5,11 @@ import json
 import tempfile
 import unittest
 
-from slack_cli import direct
 from slack_cli.auth_store import ProfileStore
 from slack_cli.import_bundle import _edited_ts
 from slack_cli.import_channels import channel_plans
-from slack_cli.import_target import bind_channels, scan_posts, verify_channel_workspaces
+from slack_cli.import_target import (
+    adoption_candidates, bind_channels, require_confirmed_adoption, scan_posts, verify_channel_workspaces)
 from slack_cli.migration_common import MigrationError
 from slack_cli.migration_messages import FRIENDLY
 from slack_cli.wizard_jobs import MigrationJobs
@@ -51,7 +51,11 @@ class SquattedChannel(unittest.TestCase):
         with self.assertRaises(MigrationError) as raised:
             verify_channel_workspaces(client, archive, USERS, plans, TEAM, scan_posts(client, WORKSPACE, plans),
                                       operator_id=OWNER)
+            require_confirmed_adoption(adoption_candidates(plans), ())
         self.assertEqual(raised.exception.code, "channel_adoption_unconfirmed")
+        with self.assertRaises(MigrationError) as raised:
+            require_confirmed_adoption(adoption_candidates(plans), "all")  # nor can a person confirm it
+        self.assertEqual(raised.exception.code, "channel_adoption_unfit")
 
 
 class SavedPreview(unittest.TestCase):

@@ -9,12 +9,16 @@ from .import_bundle import write_bundle, validate_native_posts
 from .import_channels import channel_plans
 from .import_identity import resolve_identities, unconfirmed_matches, verify_historical_workspaces
 from .import_target import (
-    destination_team,
+    adoption_candidates,
     bind_channels,
+    channel_activity,
+    channel_ids,
+    destination_team,
+    keep_recorded_authors,
+    reconcile_users,
+    require_confirmed_adoption,
     scan_posts,
     selected_messages,
-    reconcile_users,
-    keep_recorded_authors,
     verify_channel_workspaces,
     verify_source_bindings,
 )
@@ -75,10 +79,16 @@ def require_confirmed_private_additions(plan, confirmed):
     require(not waiting or confirmed, "private_channel_additions_unconfirmed", count=people, channels=len(waiting))
 
 
+def refuse_stopped_import(client, base, team):
+    """Mattermost makes every channel before it posts anything, so a job still running has made channels that look
+    like an interrupted import's leftovers. The marker and the server's own list tell."""
+    _refuse_running_import(client, base / "stopped", {"origin": client.origin, "team": team})
+
+
 def _plan_digest(plan):
     # The address is how this server was reached, not what the plan changes: the same
     # plan is reviewed through the public service and executed through the maintenance one.
-    reviewed = {key: value for key, value in plan.items() if key != "server"}
+    reviewed = {key: value for key, value in plan.items() if key not in ("server", "adoption_activity")}
     return hashlib.sha256(canonical(reviewed).encode()).hexdigest()
 
 
@@ -92,7 +102,7 @@ def _missing_files(source):
 
 
 class ImportSession:
-    def __init__(self, source, client, team, identity_map, progress, operator_id=None):
+    def __init__(self, source, client, team, identity_map, progress, operator_id=None, declined=()):
         self.source, self.client, self.team, self.progress = (
             source,
             client,
@@ -109,11 +119,14 @@ class ImportSession:
         bind_channels(client, source, self.users, self.channels, self.destination)
         self.existing = scan_posts(client, source.workspace, self.channels, progress)
         if verify_channel_workspaces(
-            client, source, self.users, self.channels, self.destination, self.existing, operator_id
+            client, source, self.users, self.channels, self.destination, self.existing, operator_id,
+            declined or (),
         ):
             self.existing = scan_posts(
                 client, source.workspace, self.channels, progress
             )
+        self.adoption = adoption_candidates(self.channels)
+        self.declined = sorted(declined or ())
         verify_historical_workspaces(self.users, self.existing)
         self.author_changes = keep_recorded_authors(
             source, self.users, targets, self.existing
@@ -229,6 +242,11 @@ class ImportSession:
     def findings(self):
         """The preview items that exist only when there is something to say, so a plan without them is unchanged."""
         result = {}
+        if self.adoption:
+            result["adoption_candidates"] = self.adoption
+            result["adoption_activity"] = channel_activity(self.client, self.adoption)
+        if self.declined:
+            result["declined_channels"] = self.declined
         archived = archived_channels(self.channels)
         if archived:
             result["archived_channels"] = archived
@@ -641,9 +659,13 @@ def import_archive(
     expected_plan_digest=None,
     confirm_identity_matches=False,
     confirm_private_additions=False,
+    confirm_channel_adoption=None,
+    declined_channels=None,
 ):
     # What changes Mattermost is always a plan a person reviewed, never a default.
     require(not execute or expected_plan_digest is not None, "import_plan_digest_required")
+    confirmed_channels, declined = channel_ids(confirm_channel_adoption), channel_ids(declined_channels)
+    require(declined != "all", "invalid_channel_id")
     client = Mattermost(server_url, access_token, native_socket=local_socket)
     _notify(progress, "preflight", "Checking Mattermost permissions")
     me = client.me()
@@ -659,15 +681,9 @@ def import_archive(
         state_dir or Path.home() / ".local/state/glide-slack-cli/imports"
     )
     with Archive(archive) as source:
-        try:
-            session = ImportSession(source, client, team, identity_map, progress, operator_id=me["id"])
-        except MigrationError as stop:
-            if stop.code == "channel_adoption_unconfirmed":
-                # Mattermost makes every channel before it posts anything, so a job still running has made channels
-                # that look like an interrupted import's leftovers, and renaming or deleting one breaks that job.
-                # A plan that cannot be built has no run directory: the marker and the server's own list tell.
-                _refuse_running_import(client, base / "stopped", {"origin": client.origin, "team": team})
-            raise
+        session = ImportSession(source, client, team, identity_map, progress, operator_id=me["id"], declined=declined)
+        if session.adoption:
+            refuse_stopped_import(client, base, team)
         receipt = session.preview()
         run, binding = _run_directory(
             base, source, client, me, team, receipt["plan_digest"]
@@ -686,6 +702,7 @@ def import_archive(
         )
         require_confirmed_identities(receipt, confirm_identity_matches)
         require_confirmed_private_additions(receipt, confirm_private_additions)
+        require_confirmed_adoption(session.adoption, confirmed_channels)
         session.prepare_updates(receipt)
         result = (
             _execute(session, me, run, binding, mmctl_binary, allow_missing_attachments)

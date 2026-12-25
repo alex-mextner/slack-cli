@@ -176,7 +176,8 @@ class ServerImportFailures(unittest.TestCase):
             self.reviewed_preview([match]), expected_plan_digest=DIGEST, confirm_identity_matches=True)
         self.assertEqual(result, {"status": "complete"})
         self.assertEqual(self.approval(execution), {"plan_digest": DIGEST, "confirm_identity_matches": True,
-                                                    "confirm_private_additions": False})
+                                                    "confirm_private_additions": False,
+                                                    "confirm_channel_adoption": None, "declined_channels": None})
 
     def test_people_added_to_existing_private_channels_must_be_confirmed(self):
         added = {"channel_id": "CPRIV01", "channel_name": "launch", "target_channel_id": "c" * 26, "usernames": ["two"]}
@@ -189,7 +190,8 @@ class ServerImportFailures(unittest.TestCase):
             self.reviewed_preview(additions=[added]), expected_plan_digest=DIGEST, confirm_private_additions=True)
         self.assertEqual(result, {"status": "complete"})
         self.assertEqual(self.approval(execution), {"plan_digest": DIGEST, "confirm_identity_matches": False,
-                                                    "confirm_private_additions": True})
+                                                    "confirm_private_additions": True,
+                                                    "confirm_channel_adoption": None, "declined_channels": None})
 
     def test_the_import_in_the_maintenance_window_is_bound_to_the_reviewed_plan(self):
         calls = []
