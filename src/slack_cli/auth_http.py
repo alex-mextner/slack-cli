@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request, build_opener
+
+from .http_common import USER_AGENT, NoRedirect
 
 MAX_AUTH_BODY = 2 * 1024 * 1024
 
@@ -17,15 +19,10 @@ class AuthError(RuntimeError):
         self.code = code
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def request_json(url, *, form=None, token=None, timeout=30, max_bytes=MAX_AUTH_BODY):
     if urlsplit(url).scheme != "https":
         raise AuthError("Authentication requires an HTTPS provider endpoint.")
-    headers = {"Accept": "application/json", "User-Agent": "glide-slack-cli/0.2.0"}
+    headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
     body = None
     if token:
         headers["Authorization"] = "Bearer " + token
@@ -34,7 +31,7 @@ def request_json(url, *, form=None, token=None, timeout=30, max_bytes=MAX_AUTH_B
         headers["Content-Type"] = "application/x-www-form-urlencoded"
     request = Request(url, data=body, headers=headers)
     try:
-        with build_opener(NoRedirect).open(request, timeout=timeout) as response:
+        with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
             raw = response.read(max_bytes + 1)
     except HTTPError as exc:
         _http_error(exc.code)

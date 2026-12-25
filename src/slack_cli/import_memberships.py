@@ -5,15 +5,12 @@ import copy
 from .migration_common import MigrationError, require
 
 
-# Only what the import could change by mistake: identity, authentication, roles and
-# status. Notification preferences, timezone, custom status (props) and MFA enrollment
-# change through ordinary use while a long import runs; comparing them would fail a
-# finished import, and move the plan digest, for a change somebody else made.
-ACCOUNT_FIELDS = (
-    "id", "username", "email", "email_verified", "auth_service", "auth_data",
-    "roles", "locale", "nickname", "first_name", "last_name", "position",
-    "delete_at",
-)
+# Only what the import could change by mistake: authentication, roles and status. What
+# people edit themselves (username, email, names, position, locale, notification
+# preferences, timezone, custom status) changes through ordinary use while a long import
+# runs; comparing it would fail a finished import, and move the plan digest, for a change
+# somebody else made.
+ACCOUNT_FIELDS = ("id", "email_verified", "auth_service", "auth_data", "roles", "delete_at")
 
 
 def protected_accounts(targets, users):

@@ -63,7 +63,7 @@ def emoji_assets(archive):
         name = row.get('name', '')
         require(isinstance(name, str)
                 and re.fullmatch(r'[a-z0-9_+\-]{1,64}', name) is not None
-                and name not in rows, 'invalid_emoji_name')
+                and name not in rows, 'invalid_emoji_name', name=str(name)[:64])
         alias = row.get('alias')
         require(alias is None or isinstance(alias, str) and alias, 'invalid_emoji_alias')
         require(type(row.get('available', False)) is bool, 'invalid_emoji_availability')

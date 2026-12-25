@@ -6,9 +6,10 @@ import tempfile
 import unittest
 import zipfile
 from unittest.mock import patch
-from slack_cli.cli import inspect
+from slack_cli.archive_input import inspect_archive
 from slack_cli.direct import convert
-from slack_cli.exporter import Slack, manifest, normalize
+from slack_cli.export_records import normalize
+from slack_cli.exporter import Slack, manifest
 
 
 class TestCLI(unittest.TestCase):
@@ -80,8 +81,8 @@ class TestCLI(unittest.TestCase):
             )
 
     def test_inspect(self):
-        self.assertEqual(inspect(self.source)["messages"], 2)
-        self.assertEqual(inspect(self.source)["replies"], 1)
+        self.assertEqual(inspect_archive(self.source)["messages"], 2)
+        self.assertEqual(inspect_archive(self.source)["replies"], 1)
 
     def test_convert(self):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -115,7 +116,7 @@ class TestCLI(unittest.TestCase):
         self.rows[1]["thread_ts"] = "1700000999.000000"
         self.write()
         with self.assertRaises(ValueError):
-            inspect(self.source)
+            inspect_archive(self.source)
 
     def test_attachments_fail_closed(self):
         self.rows[0]["files"] = [

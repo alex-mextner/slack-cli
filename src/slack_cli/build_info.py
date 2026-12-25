@@ -2,18 +2,15 @@
 from __future__ import annotations
 
 from functools import cache
-from importlib.metadata import PackageNotFoundError, version
 from importlib.resources import files
 import json
+
+from .http_common import installed_version
 
 
 @cache
 def _identity():
-    try:
-        installed = version("glide-slack-cli")
-    except PackageNotFoundError:
-        installed = "source"
-    result = {"version": installed}
+    result = {"version": installed_version()}
     try:
         raw = files("slack_cli").joinpath("assets").joinpath("build-info.json").read_text()
         if len(raw) > 8192:

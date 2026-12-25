@@ -1,5 +1,4 @@
 """Loopback callback, authentication refresh and browser API boundary checks."""
-import json
 from pathlib import Path
 import tempfile
 import time

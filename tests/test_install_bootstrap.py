@@ -1,5 +1,4 @@
 """The Python bootstrap must preserve unrelated paths and serialize upgrades."""
-import importlib.util
 import os
 from pathlib import Path
 import stat

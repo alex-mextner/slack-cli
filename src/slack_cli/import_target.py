@@ -6,6 +6,7 @@ import re
 from urllib.parse import quote
 from .migration_common import require, timestamp, MigrationError
 from .import_bundle import source_key
+from .import_channels import conversation_purpose
 from .slack_identity import is_bot_id, user_kind
 
 
@@ -97,7 +98,7 @@ def _scoped_channel(plan, regular, team):
 def _legacy_channel_by_source(plan, regular, team):
     if not team:
         return None
-    purpose = "Historical Slack conversation " + plan["source_id"]
+    purpose = conversation_purpose(plan["source_id"])
     matches = [row for row in regular
                if row["team_id"] == team["id"] and row.get("purpose") == purpose]
     require(len(matches) <= 1, "ambiguous_legacy_destination_channel",
@@ -115,7 +116,7 @@ def _find_channel(plan, regular, team):
         return _legacy_channel_by_source(plan, regular, team)
     # A purpose is written by whoever created the channel, so a marker names a channel and
     # proves nothing: every adoption waits for verify_channel_workspaces to vouch for it.
-    legacy = "Historical Slack conversation " + plan["source_id"]
+    legacy = conversation_purpose(plan["source_id"])
     if _marks(target, legacy) and not _marks(target, plan["purpose"]):
         plan["legacy_marker"] = True
     if plan.get("legacy_marker") or _marks(target, plan["purpose"]):
@@ -206,10 +207,11 @@ def _found_leftover(plan):
                      plan.get("destination_archived", False))
 
 
-def _adopt(plan):
+def _adopt(client, plan, users):
     plan.pop("needs_workspace_proof", None)
     if "legacy_name_candidate" in plan:
         plan["name"] = plan.pop("legacy_name_candidate")
+    _require_fitting(client, plan, users)
 
 
 def _blocking_channels(found, target):
@@ -230,14 +232,14 @@ def verify_channel_workspaces(client, archive, users, plans, team, posts, operat
         if not plan.get("needs_workspace_proof"):
             continue
         if _proved_by_posts(plan, proven):
-            _adopt(plan)
+            _adopt(client, plan, users)
             continue
         if regular is None:
             regular = client.channels()
         # The scoped channel comes first, and its posts were not scanned: they say where the history is.
         history = _scoped_history(client, archive, plan, regular, team)
         if history is None and _vouched(plan, proven, operator_id, receiving):
-            _adopt(plan)
+            _adopt(client, plan, users)
             continue
         require(not plan.get("legacy_name_candidate"),
                 "legacy_channel_workspace_unverified", channel_id=plan["source_id"])
@@ -258,21 +260,33 @@ def verify_channel_workspaces(client, archive, users, plans, team, posts, operat
     return changed
 
 
-def _bind_target(client, plan, target, users):
+def _bind_target(client, plan, target, users, *, vouched=True):
+    """Point a plan at a destination channel, and refuse one that does not fit the conversation.
+
+    A channel found only by its marker is not checked before something vouches for it: any
+    member can write that marker on a channel of their own, and a refusal there would let
+    them block the import of a known conversation.
+    """
     if not target:
         return
+    plan["target_id"] = target["id"]
+    plan["destination_type"] = target["type"]
+    plan["destination_creator"] = target.get("creator_id", "")
+    plan["destination_archived"] = bool(target.get("delete_at"))
+    if vouched:
+        _require_fitting(client, plan, users)
+
+
+def _require_fitting(client, plan, users):
     require(
-        target["type"] == plan["type"],
+        plan["destination_type"] == plan["type"],
         "destination_channel_privacy_mismatch",
         channel_id=plan["source_id"],
     )
-    plan["target_id"] = target["id"]
-    plan["destination_creator"] = target.get("creator_id", "")
-    plan["destination_archived"] = bool(target.get("delete_at"))
     if plan["type"] != "P":
         return
     allowed = {users[uid]["id"] for uid in plan["members"] if users[uid]["id"]}
-    existing = {member["user_id"] for member in client.members(target["id"])}
+    existing = {member["user_id"] for member in client.members(plan["target_id"])}
     require(
         existing <= allowed,
         "private_channel_membership_conflict",
@@ -281,7 +295,9 @@ def _bind_target(client, plan, target, users):
     )
 
 
-def bind_channels(client, archive, users, plans, team):
+def bind_channels(client, archive, users, plans, team, *, settled=False):
+    """Find the destination of every plan. `settled` is for after the import, when the channels
+    were vouched for already and are checked at once instead of by verify_channel_workspaces."""
     regular = client.channels() if team else []
     direct = _direct_candidates(client, archive, users)
     for plan in plans.values():
@@ -290,7 +306,7 @@ def bind_channels(client, archive, users, plans, team):
             if plan["kind"] == "direct"
             else _find_channel(plan, regular, team)
         )
-        _bind_target(client, plan, target, users)
+        _bind_target(client, plan, target, users, vouched=settled or not plan.get("needs_workspace_proof"))
     return plans
 
 
@@ -345,28 +361,6 @@ def scan_posts(client, workspace, plans, progress=None):
             )
             result[key] = post
     return result
-
-
-def changed_messages(archive, existing):
-    changed = []
-    for row in archive.messages.values():
-        post = existing.get(source_key(archive.workspace, row))
-        if not post:
-            continue
-        original = (
-            post.get("props", {})
-            .get("chatapp_slack_import", {})
-            .get("original_text_sha256")
-        )
-        if original != hashlib.sha256(row["text"].encode()).hexdigest():
-            changed.append(
-                {
-                    "channel_id": row["channel_id"],
-                    "ts": row["ts"],
-                    "reason": "source_message_changed",
-                }
-            )
-    return changed
 
 
 def _new_files(archive, row, metadata):

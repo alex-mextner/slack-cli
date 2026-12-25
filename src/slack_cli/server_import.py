@@ -508,11 +508,13 @@ def _prune_workspace(workspace, account):
     """
     targets = [workspace / "native-client", *(workspace / "import").glob("*/mattermost-import.zip")]
     removed = []
-    with _as_user(account), contextlib.suppress(OSError):
+    with _as_user(account):
         for target in targets:
-            shutil.rmtree(target, ignore_errors=True) if target.is_dir() else target.unlink(missing_ok=True)
-            if not target.exists():
-                removed.append(str(target.relative_to(workspace)))
+            # One item that cannot be removed must not keep the others.
+            with contextlib.suppress(OSError):
+                shutil.rmtree(target, ignore_errors=True) if target.is_dir() else target.unlink(missing_ok=True)
+                if not target.exists():
+                    removed.append(str(target.relative_to(workspace)))
     return removed
 
 

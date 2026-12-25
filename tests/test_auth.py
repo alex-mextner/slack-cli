@@ -1,12 +1,8 @@
 """Regression checks for native authorization; every account and grant is synthetic."""
-import base64
-import hashlib
 import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from slack_cli.auth_config import provider_config, slack_manifest

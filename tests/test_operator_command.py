@@ -54,7 +54,9 @@ class OperatorCommandTests(unittest.TestCase):
             plan = importer._operator_plan(Path("/private/a.zip"), "https://chat.example.invalid", "glide-vc")
         result = self.run_command(plan["server_command"])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "launched server-import /private/a.zip --team glide-vc")
+        self.assertEqual(result.stdout.strip(), "launched server-import /path/on/the/server/slack-archive.zip --team glide-vc")
+        self.assertNotIn("/private/a.zip", plan["server_command"])
+        self.assertIn("/path/on/the/server/slack-archive.zip", plan["server_command_note"])
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 from slack_cli import exporter
+from slack_cli.export_records import normalize
 
 ROOT = "1700000000.000001"
 REPLY = "1700000001.000001"
@@ -232,9 +233,9 @@ class TestExport(unittest.TestCase):
         with self.assertRaises(ValueError):
             exporter.Slack("xoxb-synthetic")
     def test_bot_and_system_authors_are_explicit(self):
-        bot = exporter.normalize("CARCHIVE", {"ts": ROOT, "bot_id": "BBOT001",
+        bot = normalize("CARCHIVE", {"ts": ROOT, "bot_id": "BBOT001",
                                  "text": "bot"}, "UOWNER01", "https://synthetic.slack.com")
-        event = exporter.normalize("CARCHIVE", {"ts": ROOT, "subtype": "channel_join"},
+        event = normalize("CARCHIVE", {"ts": ROOT, "subtype": "channel_join"},
                                    "UOWNER01", "https://synthetic.slack.com")
         self.assertEqual(bot["user_id"], "BBOT001")
         self.assertEqual(event["user_id"], "SLACK_SYSTEM")

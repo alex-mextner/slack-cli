@@ -8,8 +8,7 @@ import re
 import tempfile
 from urllib.parse import urlencode
 
-from .auth_config import (CALLBACK_PORT, DEFAULT_MM_ORIGIN, DEFAULT_WORKSPACE,
-                          canonical_origin, config_root, provider_config, slack_manifest)
+from .auth_config import (CALLBACK_PORT, DEFAULT_MM_ORIGIN, canonical_origin, config_root, provider_config, slack_manifest)
 from .auth_http import AuthError
 
 

@@ -1,7 +1,6 @@
 """Nothing is imported unless the command carries the digest of a preview that was reviewed."""
 import contextlib
 import io
-import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch

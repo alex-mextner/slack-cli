@@ -12,8 +12,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, build_opener
 
-from .export_api import FileUnavailable, NoRedirect, SlackAPIError, retry_delay, validate_file_url
+from .export_api import FileUnavailable, SlackAPIError, retry_delay, validate_file_url
 from .export_records import encode
+from .http_common import USER_AGENT, NoRedirect
+from .migration_common import digest_file
 from .export_canvas import (CanvasHTML, CanvasRevisionChanged, canvas_cached,
                             canvas_properties, canvas_source, is_canvas)
 from .export_video import (VideoRevisionChanged, is_slack_video, video_cached,
@@ -23,16 +25,6 @@ from .export_video import (VideoRevisionChanged, is_slack_video, video_cached,
 FILE_GONE = {"file_not_found", "file_deleted", "access_denied", "not_allowed",
              "no_permission", "file_access_denied"}
 EMOJI_HOSTS = frozenset({"emoji.slack-edge.com", "a.slack-edge.com"})
-
-
-def sha256_file(path, progress=None):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            if progress:
-                progress.check()
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def safe_name(name):
@@ -173,7 +165,7 @@ def transfer(opener, url, destination, info, progress, *, before_publish=None):
     for attempt in range(6):
         try:
             size = download_once(opener, url, part, info, revision, progress)
-            digest = sha256_file(part, progress)
+            digest = digest_file(part, progress)
             if before_publish:
                 before_publish()
             part.replace(destination)
@@ -207,7 +199,7 @@ def cached_file(row, destination, revision, progress=None):
         return False
     return (row.get("available") and row.get("source_revision") == revision
             and destination.stat().st_size == row.get("bytes")
-            and sha256_file(destination, progress) == row.get("sha256"))
+            and digest_file(destination, progress) == row.get("sha256"))
 
 
 def save_file_result(state, fid, result):
@@ -332,7 +324,7 @@ def open_emoji(url, headers=None):
     opener = build_opener(NoRedirect())
     for hop in range(6):
         validate_emoji_url(url)
-        request = Request(url, headers={"User-Agent": "glide-slack-cli/0.2", **(headers or {})})
+        request = Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
         try:
             return opener.open(request, timeout=60)
         except HTTPError as error:
@@ -341,6 +333,13 @@ def open_emoji(url, headers=None):
             url = urljoin(url, error.headers.get("Location", ""))
             error.close()
     raise FileUnavailable("emoji_redirect_limit")
+
+
+def emoji_file_name(name, digest):
+    """Unique per emoji: two names that safe_name folds together may share one image."""
+    safe = safe_name(name)
+    suffix = "" if safe == name else "-" + hashlib.sha256(name.encode()).hexdigest()[:8]
+    return safe + suffix + "-" + digest[:12]
 
 
 def collect_emoji_assets(state, progress):
@@ -365,8 +364,10 @@ def collect_emoji_assets(state, progress):
             if extension.lower() not in {".png", ".gif", ".jpg", ".jpeg", ".webp"}:
                 extension = ".png"
             saved[name] = {"name": name, "available": True, "bytes": size, "sha256": digest,
-                           "path": "slack-archive/emoji/" + safe_name(name) + "-" + digest[:12] + extension,
+                           "path": "slack-archive/emoji/" + emoji_file_name(name, digest) + extension,
                            "source_revision": revision}
+            with state.transaction():
+                state.clear_issue("custom_emoji_unavailable", name)
         except FileUnavailable as error:
             saved[name] = {"name": name, "available": False, "unavailable_reason": error.reason}
             with state.transaction():

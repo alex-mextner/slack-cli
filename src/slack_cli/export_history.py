@@ -5,7 +5,7 @@ import json
 import re
 
 from .export_api import SlackAPIError, page_cursor
-from .export_records import encode, normalize, profile, timestamp_key, unavailable_profile
+from .export_records import normalize, profile, timestamp_key, unavailable_profile
 from .export_thread_cache import reuse_complete_thread
 from .slack_identity import is_bot_id
 

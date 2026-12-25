@@ -9,7 +9,8 @@ import socket
 import time
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.request import Request, build_opener
+from .http_common import USER_AGENT, NoRedirect
 from .mm_posts import iter_posts
 from .migration_common import MigrationError, require
 
@@ -100,9 +101,8 @@ def _report(progress, event):
     return progress
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise MigrationError("mattermost_redirect_rejected", status=code)
+def _redirect_rejected(status):
+    return MigrationError("mattermost_redirect_rejected", status=status)
 
 
 class LocalConnection(http.client.HTTPConnection):
@@ -144,13 +144,13 @@ class Mattermost:
             local_socket,
             native_socket,
         )
-        self.opener = build_opener(NoRedirect())
+        self.opener = build_opener(NoRedirect(_redirect_rejected))
 
     def request(self, method, path, data=None, raw=False):
         require(path.startswith("/") and not path.startswith("//"), "invalid_api_path")
         body = data if raw else json.dumps(data).encode() if data is not None else None
         headers = {
-            "User-Agent": "glide-slack-cli/0.2.0",
+            "User-Agent": USER_AGENT,
             "Accept": "application/json",
             "Content-Type": "application/octet-stream" if raw else "application/json",
         }
@@ -239,7 +239,7 @@ class Mattermost:
             raise MigrationError("attachment_download_failed", status=error.code) from None
 
     def binary_digest(self, path, expected_size):
-        headers = {"User-Agent": "glide-slack-cli/0.2.0"}
+        headers = {"User-Agent": USER_AGENT}
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
         connection = None

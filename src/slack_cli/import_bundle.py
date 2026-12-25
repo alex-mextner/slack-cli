@@ -80,6 +80,14 @@ def _reactions(row, users, ms, aliases=None):
     return result
 
 
+def _edited_ts(row):
+    raw = row.get("slack_raw")
+    edited = raw.get("edited") if isinstance(raw, dict) else None
+    require((raw is None or isinstance(raw, dict)) and (edited is None or isinstance(edited, dict)),
+            "invalid_slack_record", channel_id=row["channel_id"], ts=row["ts"])
+    return edited.get("ts") if edited else None
+
+
 def native_post(row, archive, users, channels, existing=None, allow_missing=False):
     require(row["user_id"] in users, "unmapped_message_author")
     channel = channels[row["channel_id"]]
@@ -145,7 +153,7 @@ def native_post(row, archive, users, channels, existing=None, allow_missing=Fals
     reactions = _reactions(row, users, ms, getattr(archive, "emoji_aliases", {}))
     if reactions:
         post["reactions"] = reactions
-    edited = row.get("slack_raw", {}).get("edited", {}).get("ts")
+    edited = _edited_ts(row)
     if edited:
         post["edit_at"] = timestamp(edited)[1]
     require(

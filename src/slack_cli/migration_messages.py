@@ -69,7 +69,11 @@ FRIENDLY = {
     "upload_checkpoint_mismatch": "The saved upload progress belongs to a different archive, server or operator, so it was not reused. Run the import again with a new state folder.",
     "mattermost_api_error": "Mattermost refused a request. Check the status and path in the details, that you are signed in as an administrator, and the server address and team name.",
     "mattermost_https_required": "The Mattermost address must start with https:// (http:// is allowed only for this computer).",
+    # Emoji
+    "invalid_emoji_name": "A custom emoji has a name Mattermost cannot store, or the archive lists the name twice. Mattermost emoji names use 1 to 64 lowercase Latin letters, digits, dashes, underscores or plus signs. Rename the emoji named in the details in Slack and export again.",
+    "destination_emoji_conflict": "Mattermost already has an emoji under the name reserved for this archive's emoji, but with a different image. Delete that emoji in Mattermost, then run the preview again.",
     # Archives
+    "invalid_slack_record": "A message's original Slack record is damaged, so the time it was edited cannot be read. The details name its conversation and time. Export the archive again.",
     "unsupported_archive_format": "This file is not a Slack archive made by slack-cli export. Export it again with slack-cli.",
     "unsupported_archive_version": "This archive was made by a newer or unsupported version of slack-cli. Update slack-cli or export it again.",
     "archive_message_count_mismatch": "The archive's message count does not match its messages, so it is damaged or was edited. Export it again.",

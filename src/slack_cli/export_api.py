@@ -6,9 +6,10 @@ import re
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request, build_opener
 
 from .auth_config import SLACK_SCOPES
+from .http_common import USER_AGENT, NoRedirect
 
 SCOPES = list(SLACK_SCOPES)
 METHODS = {
@@ -60,11 +61,6 @@ class Progress:
         while time.monotonic() < deadline:
             self.check()
             time.sleep(min(0.5, max(0, deadline - time.monotonic())))
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def retry_delay(headers):
@@ -124,7 +120,7 @@ class Slack:
     def request(self, url, headers=None):
         self.checkpoint()
         request_headers = {"Authorization": "Bearer " + self.token(),
-                           "User-Agent": "glide-slack-cli/0.2"}
+                           "User-Agent": USER_AGENT}
         request_headers.update(headers or {})
         return Request(url, headers=request_headers)
 

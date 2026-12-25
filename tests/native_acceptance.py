@@ -1,7 +1,6 @@
 """Installed-package acceptance against a disposable native Mattermost server."""
 
 from __future__ import annotations
-import base64
 import hashlib
 import io
 import json
@@ -15,7 +14,6 @@ import urllib.request
 from urllib.parse import urlencode
 import zipfile
 from PIL import Image
-from slack_cli.archive_input import Archive
 from slack_cli.importer import import_archive
 from slack_cli.mm_api import Mattermost
 from slack_cli.mmctl import ensure_mmctl
