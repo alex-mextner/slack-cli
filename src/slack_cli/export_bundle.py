@@ -8,8 +8,8 @@ from pathlib import Path
 import tempfile
 import zipfile
 
-from .export_files import sha256_file
 from .export_records import encode
+from .migration_common import digest_file
 
 
 class Bundle:
@@ -141,7 +141,7 @@ def publish(state, binding, cutoff, output, progress):
             populate(Bundle(archive, progress), state, manifest)
         with temporary.open("rb") as stream:
             os.fsync(stream.fileno())
-        digest = sha256_file(temporary, progress)
+        digest = digest_file(temporary, progress)
         progress.check()
         os.link(temporary, output)
         output.chmod(0o600)

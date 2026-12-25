@@ -110,6 +110,24 @@ def _expired(credential):
     return expiry is not None and float(expiry) < time.time() + 120
 
 
+class TokenSource:
+    """A saved account's access token, read from disk again only when it is about to expire.
+
+    A long export asks for the token before every page and every file.
+    """
+
+    def __init__(self, provider, **kwargs):
+        self._resolve = lambda: ensure(provider, browser=False, **kwargs)
+        self._credential = None
+        self._lock = threading.Lock()
+
+    def __call__(self):
+        with self._lock:
+            if self._credential is None or _expired(self._credential):
+                self._credential = self._resolve()
+            return self._credential["access_token"]
+
+
 def token_for(provider, **kwargs):
     return ensure(provider, **kwargs)["access_token"]
 

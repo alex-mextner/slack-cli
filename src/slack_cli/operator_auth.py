@@ -10,6 +10,7 @@ import re
 import shlex
 import stat
 import time
+from .http_common import USER_AGENT
 from .migration_common import require, MigrationError
 from .mm_api import Mattermost
 from .auth_config import canonical_origin
@@ -73,7 +74,7 @@ def _login(client, email, password):
             "POST",
             "/api/v4/users/login",
             body,
-            {"Content-Type": "application/json", "User-Agent": "glide-slack-cli/0.2.0"},
+            {"Content-Type": "application/json", "User-Agent": USER_AGENT},
         )
         response = connection.getresponse()
         if response.status == 200:

@@ -1,7 +1,6 @@
 """A healthy native import is never cancelled because a wait or a console ended."""
-from contextlib import contextmanager, nullcontext, redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 import hashlib
-import io
 import json
 import os
 from pathlib import Path

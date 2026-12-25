@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-from importlib.metadata import PackageNotFoundError, version
 import json
 import os
 from pathlib import Path
@@ -10,18 +9,9 @@ import sys
 import zipfile
 
 from .auth_config import DEFAULT_MM_ORIGIN, DEFAULT_WORKSPACE
+from .http_common import installed_version
 from .run_log import RunLog
-from .wizard_jobs import default_output, safe_text, safe_error_details
-
-PREFIX = "slack-archive/"
-MAX_LINE = 16 * 1024 * 1024
-
-
-def installed_version():
-    try:
-        return version("glide-slack-cli")
-    except PackageNotFoundError:
-        return "0.2.0"
+from .wizard_jobs import safe_text, safe_error_details
 
 
 class SafeArgumentParser(argparse.ArgumentParser):
@@ -69,7 +59,8 @@ def _export_parser(commands):
     p.add_argument("--scope", choices=("all", "dm"), default="dm")
     p.add_argument("--channel", dest="channels", action="append", metavar="ID",
                    help="export an exact conversation ID; repeat to select more (scope still applies)")
-    p.add_argument("--output", type=Path, default=Path(default_output()))
+    p.add_argument("--output", type=Path,
+                   help="new ZIP file; by default one name per workspace, scope and selection, so the same command resumes")
     p.add_argument("--no-browser", action="store_true", help="require an existing connected account")
     p.add_argument("--no-resume", action="store_true", help="require a fresh checkpoint and output path")
     p.add_argument("--allow-partial", action="store_true", help="explicitly package a marked partial archive")
@@ -196,12 +187,6 @@ def main(argv=None):
                 _stderr(json.dumps(details, ensure_ascii=False))
             _stderr("slack-cli: " + _failure_sentence(exc))
             return 1
-
-
-# Kept for callers of the earlier archive reader.
-def inspect(path):
-    from .archive_input import inspect_archive
-    return inspect_archive(path)
 
 
 if __name__ == "__main__":

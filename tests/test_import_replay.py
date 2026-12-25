@@ -3,8 +3,6 @@
 import hashlib
 import io
 import json
-from pathlib import Path
-import tempfile
 import unittest
 from unittest.mock import Mock
 import zipfile

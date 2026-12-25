@@ -10,6 +10,13 @@ import shlex
 LAUNCHER = '"$HOME/.local/bin/slack-cli"'
 
 
+# The operator's copy is not where the member's is, so a command shown before a verified
+# transfer names no path of the member's computer.
+UNTRANSFERRED = "/path/on/the/server/slack-archive.zip"
+UNTRANSFERRED_NOTE = ("Replace " + UNTRANSFERRED + " with the archive's location on the server. "
+                      "After a verified transfer the command names the received file.")
+
+
 def server_import_command(archive, team, *flags):
     """A paste-ready `sudo LAUNCHER server-import ARCHIVE --team TEAM [FLAGS]`."""
     return " ".join(

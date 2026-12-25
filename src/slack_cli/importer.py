@@ -35,7 +35,7 @@ from .migration_common import (
     MigrationError,
 )
 from .mm_api import Mattermost
-from .operator_command import server_import_command
+from .operator_command import UNTRANSFERRED, UNTRANSFERRED_NOTE, server_import_command
 from .mmctl import Mmctl, ensure_mmctl
 
 # A job in one of these states is still doing, or about to do, its import.
@@ -57,7 +57,8 @@ def _operator_plan(archive, server_url, team):
         "server": server_url,
         "team": team,
         "message": "Native historical import requires a Mattermost system administrator or the managed server operator.",
-        "server_command": server_import_command(Path(archive).absolute(), team),
+        "server_command": server_import_command(UNTRANSFERRED, team),
+        "server_command_note": UNTRANSFERRED_NOTE,
     }
 
 
@@ -250,9 +251,8 @@ class ImportSession:
             self.selected.discard(key)
         if self.updates:
             receipt["deferred_updates"] = len(self.updates)
-            receipt["server_command"] = _operator_plan(
-                self.source.path, self.client.origin, self.team
-            )["server_command"]
+            receipt["server_command"] = server_import_command(UNTRANSFERRED, self.team)
+            receipt["server_command_note"] = UNTRANSFERRED_NOTE
 
     def prepared_existing(self):
         result = dict(self.existing)
@@ -279,7 +279,7 @@ class ImportSession:
         reconcile_users(self.client, self.users)
         self.destination = destination_team(self.client, self.team)
         bind_channels(
-            self.client, self.source, self.users, self.channels, self.destination
+            self.client, self.source, self.users, self.channels, self.destination, settled=True
         )
         memberships = apply_memberships(
             self.client, self.channels, self.users, self.destination, self.memberships

@@ -47,10 +47,13 @@ def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def digest_file(path):
+def digest_file(path, progress=None):
+    """The SHA-256 of a file; `progress`, when given, may cancel the read between blocks."""
     digest = hashlib.sha256()
     with Path(path).open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
+            if progress:
+                progress.check()
             digest.update(block)
     return digest.hexdigest()
 

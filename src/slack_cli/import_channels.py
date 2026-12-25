@@ -7,6 +7,11 @@ from .migration_common import require
 DIRECT = ("Direct Message", "Group Direct Message")
 
 
+def conversation_purpose(source_id):
+    """The marker the first importer wrote; it names the conversation but not its workspace."""
+    return "Historical Slack conversation " + source_id
+
+
 def participants(channel, owner, users, allow_large=False):
     members = set(
         channel.get("members")
@@ -73,7 +78,7 @@ def channel_plans(archive, users, team, mapping=None):
             "members": members,
             "source_id": cid,
             "archived": bool(channel.get("is_archived")),
-            "purpose": "Historical Slack conversation " + cid,
+            "purpose": conversation_purpose(cid),
             "header": _plain(channel.get("topic"))[:1024],
         }
     for plan in result.values():
@@ -144,7 +149,7 @@ def _large_group(channel, owner, users, team):
         "members": sorted(members),
         "source_id": cid,
         "archived": bool(channel.get("is_archived")),
-        "purpose": "Historical Slack conversation " + cid,
+        "purpose": conversation_purpose(cid),
         "header": "Imported Slack group conversation",
         "fallback_from_group_dm": True,
     }

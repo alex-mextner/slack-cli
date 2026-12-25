@@ -64,6 +64,13 @@ function setText(id, text) {
   const node=$(id);
   if (node.textContent!==text) node.textContent=text;
 }
+// The arrow is decoration: hidden, so a screen reader reads the label alone.
+function setArrowLabel(button, label, arrow) {
+  if (button.dataset.label===label) return;
+  const decoration=document.createElement("span");
+  decoration.setAttribute("aria-hidden","true");decoration.textContent=arrow;
+  button.replaceChildren(label+" ",decoration);button.dataset.label=label;
+}
 function fields(strict=false) {
   const raw = $("identity-map").value.trim();
   const result = {
@@ -122,7 +129,7 @@ function renderSourceControls(busy) {
   $("output").disabled=archived||busy;
   for (const node of document.querySelectorAll('input[name="source"]')) node.disabled=busy;
   $("export").hidden=archived;
-  $("prepare").textContent=archived?"Review selected archive →":"Prepare migration →";
+  setArrowLabel($("prepare"),archived?"Review selected archive":"Prepare migration","→");
 }
 function profile(provider) {
   const values=fields();
@@ -132,7 +139,9 @@ function profile(provider) {
 function accountDescription(provider, connected, ready) {
   if (connected) return (connected.username || connected.user_id)+" · "+(connected.workspace_name || connected.origin);
   if (!ready) return "App setup required";
-  return provider==="slack" ? "Choose your account" : "chat.glide.vc";
+  if (provider==="slack") return "Choose your account";
+  const address=fields().server_url;
+  try {return new URL(address).host;} catch (_) {return address||"Enter the Mattermost address";}
 }
 function renderProvider(provider, busy) {
   const connected=profile(provider);
@@ -141,8 +150,8 @@ function renderProvider(provider, busy) {
   status.textContent=accountDescription(provider,connected,ready);
   status.closest(".account").classList.toggle("connected",!!connected);
   const button=$(provider+"-connect");
-  const label=provider==="slack" ? "Sign in to Slack ↗" : "Sign in to Mattermost ↗";
-  button.textContent=connected ? "Switch account ↗" : label;
+  const label=provider==="slack" ? "Sign in to Slack" : "Sign in to Mattermost";
+  setArrowLabel(button,connected ? "Switch account" : label,"↗");
   button.disabled=!ready || busy;
 }
 function renderAccounts() {
@@ -261,6 +270,7 @@ function renderOperator(job, result) {
     "The selected SSH account received the private archive. Its size and SHA256 match; server import has not started.":
     "Importing or updating historical messages requires a server operator. You can transfer the archive through existing SSH access in the settings above.";
   $("operator-command").textContent=result.server_command||"";
+  renderNotice("operator-command-note",result.server_command_note||"");
 }
 function renderFallbacks(result, preview) {
   const groups=result.private_group_fallbacks||[];

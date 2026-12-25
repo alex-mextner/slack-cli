@@ -109,11 +109,11 @@ class MembershipPlanTests(unittest.TestCase):
             apply_memberships(self.client, self.channels, self.users, self.team, plan)
         self.assertEqual(self.client.writes, [])
 
-    def test_account_authentication_and_profile_fields_are_verified(self):
+    def test_account_authentication_and_roles_are_verified(self):
         before = protected_accounts(self.client.users(), self.users)
         self.client.profiles[0]["update_at"] = 123
         self.assertEqual(verify_accounts(self.client, before), 2)
-        for field, value in [("email_verified", True), ("roles", "system_user"), ("locale", "en")]:
+        for field, value in [("email_verified", True), ("roles", "system_user"), ("auth_service", "gitlab")]:
             original = copy.deepcopy(self.client.profiles)
             self.client.profiles[0][field] = value
             with self.assertRaisesRegex(MigrationError, "existing_account_changed"):
@@ -124,7 +124,9 @@ class MembershipPlanTests(unittest.TestCase):
         before = protected_accounts(self.client.users(), self.users)
         self.client.profiles[0].update(
             notify_props={"desktop": "none"}, timezone={"automaticTimezone": "UTC"},
-            mfa_active=True, props={"customStatus": "{}"})
+            mfa_active=True, props={"customStatus": "{}"},
+            username="renamed", email="new@example.invalid", nickname="N", first_name="F",
+            last_name="L", position="P", locale="de")
         self.assertEqual(verify_accounts(self.client, before), 2)
         self.assertEqual(protected_accounts(self.client.users(), self.users), before)
 

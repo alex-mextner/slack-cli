@@ -15,8 +15,7 @@ import time
 
 from . import auth
 from .auth_config import DEFAULT_MM_ORIGIN, DEFAULT_WORKSPACE, canonical_origin
-from .auth_http import AuthError
-from .operator_command import server_import_command
+from .operator_command import UNTRANSFERRED, UNTRANSFERRED_NOTE, server_import_command
 
 
 def state_root():
@@ -29,11 +28,27 @@ def state_root():
     return path
 
 
-def default_output():
+def _downloads():
     directory = Path.home() / "Downloads"
-    if not directory.is_dir():
-        directory = Path.home()
-    return str(directory / ("slack-archive-" + datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(4) + ".zip"))
+    return directory if directory.is_dir() else Path.home()
+
+
+def resumable_output(workspace, scope, channels=None):
+    """Where a command without --output saves: the same file each time, so running it again resumes.
+
+    A finished archive is never overwritten; the next export then gets the next number.
+    """
+    selected = "-selected-" + hashlib.sha256(",".join(sorted(set(channels))).encode()).hexdigest()[:8] if channels else ""
+    name = "slack-archive-" + workspace + "-" + scope + selected
+    number, path = 1, _downloads() / (name + ".zip")
+    while path.exists() or path.is_symlink():
+        number += 1
+        path = _downloads() / (name + "-" + str(number) + ".zip")
+    return path
+
+
+def default_output():
+    return str(_downloads() / ("slack-archive-" + datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(4) + ".zip"))
 
 
 def safe_text(value):
@@ -61,7 +76,7 @@ def public_value(value):
 # Details name the item that failed: identifiers, times, counts and paths of private
 # reports. They never carry message text, and public_value redacts any token-like value.
 SAFE_DETAILS = (
-    "job_id", "status", "count", "receipt", "server_command", "archive_bytes", "server_limit",
+    "job_id", "status", "count", "receipt", "server_command", "server_command_note", "archive_bytes", "server_limit",
     "action", "slack_id", "workspace_id", "channel_id", "source_key",
     "channel_ids", "destination_name", "file_id", "ts", "thread_ts", "source_channel", "source_ts",
     "timestamp", "reason", "name", "member", "members", "command", "report", "path", "target_user_id",
@@ -69,6 +84,9 @@ SAFE_DETAILS = (
     "platform", "exit_code", "error", "errors", "username", "unvouched_channels",
 )
 MAX_DETAIL_ITEMS = 20
+# A bound on what is read back, not on what is saved: job state without its result stays far below it.
+MAX_SAVED_JOB = 4 * 1024 * 1024
+RESULT_FILE = "last-job-result.json"
 # The yes/no answers a start carries, each with the question it answers.
 CHOICES = (
     ("allow_missing_attachments", "Choose whether to accept the listed missing files."),
@@ -100,6 +118,7 @@ class MigrationJobs:
         self.cancelled = threading.Event()
         self.worker = None
         self.log = None
+        self._saved_result = self._saved_selection = None
         self.parameters = {"workspace": DEFAULT_WORKSPACE, "scope": "dm", "output": default_output(),
                            "source": "slack", "selection_id": secrets.token_hex(16),
                            "server_url": DEFAULT_MM_ORIGIN, "team": "glide-vc",
@@ -113,12 +132,13 @@ class MigrationJobs:
 
     def _restore(self):
         path = self.root / "last-job.json"
-        if not path.exists() or path.is_symlink() or path.stat().st_size > 262144:
+        if not path.exists() or path.is_symlink() or path.stat().st_size > MAX_SAVED_JOB:
             return
         try:
             saved = json.loads(path.read_text())
             self.parameters.update(saved.get("parameters", {}))
             self.job = saved.get("job", self.job)
+            self._restore_result()
             if self.job.get("status") == "running":
                 self.job.update(status="interrupted", cancellable=False)
         except (OSError, ValueError, TypeError):
@@ -254,8 +274,7 @@ class MigrationJobs:
             return Path(parameters["archive"])
         credential = auth.ensure("slack", workspace=parameters["workspace"], browser=False, store=self.store)
         output = Path(parameters["output"])
-        token = lambda: auth.token_for("slack", workspace=credential["workspace_id"],
-                                      browser=False, store=self.store)
+        token = auth.TokenSource("slack", workspace=credential["workspace_id"], store=self.store)
         report = export(credential["workspace_id"], parameters["scope"], output, token=token,
                         progress=self.progress, cancel=self.cancelled, resume=True)
         with self.lock:
@@ -292,7 +311,8 @@ class MigrationJobs:
                                 confirm_identity_matches=confirmed and execute,
                                 confirm_private_additions=private and execute)
         if result.get("source_updates") and not result.get("server_command"):
-            result["server_command"] = server_import_command(archive, parameters["team"])
+            result["server_command"] = server_import_command(UNTRANSFERRED, parameters["team"])
+            result["server_command_note"] = UNTRANSFERRED_NOTE
         with self.lock:
             status = "completed" if execute else "preview"
             if execute and (summary.get("unavailable") or result.get("status") == "complete_with_exceptions"):
@@ -362,12 +382,41 @@ class MigrationJobs:
             self._persist()
             return copy.deepcopy(self.parameters)
 
+    def _restore_result(self):
+        """Read the reviewed result back; without it a preview cannot be confirmed any more."""
+        if not self.job.pop("result_saved", False):
+            return
+        path = self.root / RESULT_FILE
+        try:
+            if path.is_symlink():
+                raise ValueError("unexpected link")
+            saved = json.loads(path.read_text())
+            if saved["selection_id"] != self.parameters["selection_id"]:
+                raise ValueError("another selection")
+            self.job["result"] = saved["result"]
+        except (OSError, ValueError, TypeError, KeyError):
+            if self.job.get("status") == "preview":
+                self.job.update(status="interrupted", cancellable=False,
+                                error="The saved preview could not be read. Prepare the migration again.")
+
     def _persist(self):
+        # The result of a whole workspace is megabytes and progress is saved on every event, so it
+        # has a file of its own that is written once.
+        job = {key: value for key, value in self.job.items() if key != "result"}
+        result = self.job.get("result")
+        if result is not None:
+            if result is not self._saved_result or self.parameters["selection_id"] != self._saved_selection:
+                self._write(RESULT_FILE, {"selection_id": self.parameters["selection_id"], "result": result})
+                self._saved_result, self._saved_selection = result, self.parameters["selection_id"]
+            job["result_saved"] = True
+        self._write("last-job.json", {"parameters": self.parameters, "job": job})
+
+    def _write(self, name, value):
         descriptor, temporary = tempfile.mkstemp(prefix=".last-job-", dir=self.root)
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                json.dump(public_value({"parameters": self.parameters, "job": self.job}), stream, ensure_ascii=False)
-            os.replace(temporary, self.root / "last-job.json")
+                json.dump(public_value(value), stream, ensure_ascii=False)
+            os.replace(temporary, self.root / name)
         finally:
             Path(temporary).unlink(missing_ok=True)
 

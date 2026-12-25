@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import sys
 import threading
 
@@ -77,13 +76,16 @@ def inspect_command(ns, _log):
 
 def export_command(ns, log):
     from .exporter import export
+    from .wizard_jobs import resumable_output
     credential = auth.ensure("slack", workspace=ns.workspace, browser=not ns.no_browser)
-    token = lambda: auth.token_for("slack", workspace=credential["workspace_id"], browser=False)
+    token = auth.TokenSource("slack", workspace=credential["workspace_id"])
+    channels = getattr(ns, "channels", None)
+    destination = ns.output or resumable_output(credential["workspace_id"], ns.scope, channels)
     cancelled = threading.Event()
     try:
-        report = export(credential["workspace_id"], ns.scope, ns.output, token=token,
+        report = export(credential["workspace_id"], ns.scope, destination, token=token,
                         progress=log.progress, cancel=cancelled, resume=not ns.no_resume,
-                        allow_partial=ns.allow_partial, channels=getattr(ns, "channels", None))
+                        allow_partial=ns.allow_partial, channels=channels)
     except KeyboardInterrupt:
         cancelled.set()
         raise

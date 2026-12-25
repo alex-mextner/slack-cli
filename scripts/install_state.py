@@ -10,7 +10,7 @@ import stat
 import tempfile
 import time
 
-MARKER = "# glide-slack-cli-managed-launcher"
+from bootstrap_install import MARKER
 
 
 def owned_root(root):

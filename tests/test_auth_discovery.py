@@ -1,9 +1,7 @@
 """Public deployment defaults never carry credentials or override local choices."""
-import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 
 from slack_cli.auth_discovery import discover, load_public_defaults, validate_public_settings
 from slack_cli.auth_http import AuthError
