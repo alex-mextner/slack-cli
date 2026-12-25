@@ -13,7 +13,11 @@ PREFIX = "slack-archive/"
 JSON_LIMIT = 16 * 1024 * 1024
 # The whole message inventory is held in memory, so it is bounded like every other
 # archive member. The declared size is enforced by the ZIP reader: it never yields more.
-MESSAGES_LIMIT = 1024**3
+MESSAGES_LIMIT = 512 * 1024**2
+# The whole history is held in memory while it is planned: measured with 200,000 messages
+# (190 MiB of messages.jsonl), the preview peaks at 1.1 GiB and the import at 1.7 GiB. The largest
+# archive these limits accept therefore needs about 4.5 GiB.
+MESSAGE_COUNT_LIMIT = 500_000
 # A row must name its channel, timestamp, text and author, so none is shorter than this.
 MIN_MESSAGE_BYTES = 48
 
@@ -99,6 +103,8 @@ class Archive:
             and self.manifest["message_count"] >= 0,
             "invalid_archive_message_count",
         )
+        require(self.manifest["message_count"] <= MESSAGE_COUNT_LIMIT, "archive_messages_too_large",
+                count=self.manifest["message_count"], limit=MESSAGE_COUNT_LIMIT)
         require(
             isinstance(self.workspace, str)
             and re.fullmatch(r"T[A-Z0-9]{2,31}", self.workspace),
